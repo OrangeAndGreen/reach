@@ -102,3 +102,19 @@ test('altitude: overhead at noon on the subsolar point, below the horizon at mid
   near(sun.altitude(decl, -eq / 4, at), 90, 0.05);
   near(sun.altitude(boston.lat, boston.lon, Date.UTC(2026, 5, 21, 4, 46)), -(90 - 42.36 - 23.44), 0.3);
 });
+
+test('sun pins as KML: a point each, every measure as description and data, text escaped', async () => {
+  const { sunKml } = await import('../src/core.js');
+  const kml = sunKml({
+    name: 'Sun on 2026-11-30',
+    date: '2026-11-30',
+    pins: [{ name: 'Boston & around', lat: boston.lat, lon: boston.lon, rows: [['Sunrise', '6:53 am'], ['Time zone', 'America/New_York']] }],
+  });
+  assert.match(kml, /<name>Sun on 2026-11-30<\/name>/);
+  assert.match(kml, /<name>Boston &amp; around<\/name>/);
+  assert.match(kml, /<coordinates>-71\.05890,42\.36010,0<\/coordinates>/);
+  assert.match(kml, /<description>2026-11-30\nSunrise: 6:53 am\nTime zone: America\/New_York<\/description>/);
+  assert.match(kml, /<Data name="Sunrise"><value>6:53 am<\/value><\/Data>/);
+  assert.equal(kml.match(/<Placemark>/g).length, 1);
+  assert.equal(sunKml({ name: 'x', date: 'd', pins: [] }).includes('<Placemark>'), false);
+});

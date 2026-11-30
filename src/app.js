@@ -64,6 +64,17 @@ function saveBins() {
   } catch { /* storage blocked: the bins just aren't remembered */ }
 }
 
+// Sun pins are kept apart too: a name and a spot each, measured again for whatever date is picked.
+const SUN_PINS = 'reach.sunpins';
+function loadSunPins() {
+  try { return (JSON.parse(localStorage.getItem(SUN_PINS)) || []).filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lon)); } catch { return []; }
+}
+function saveSunPins() {
+  try {
+    localStorage.setItem(SUN_PINS, JSON.stringify(state.sun.pins.map(({ name, lat, lon }) => ({ name, lat, lon }))));
+  } catch { /* storage blocked: the pins just aren't remembered */ }
+}
+
 const saved = loadSettings();
 const state = {
   units: saved.units || 'metric',
@@ -2861,8 +2872,8 @@ map.on('mousemove', (e) => {
 });
 map.on('moveend resize', () => { if (state.tab === 'sun') drawSun(); });
 
-// The bubble on a pin: every measure, the one colored in bold.
-function sunBubble(pin) {
+// Every measure at a pin on the picked date, as [key, label, text] rows, with its zone and offset.
+function sunRows(pin) {
   const day = sun.dayMs(state.sun.date);
   const zone = zoneAt(pin.lat, pin.lon);
   const off = offsetOn(zone, day);
@@ -2885,24 +2896,62 @@ function sunBubble(pin) {
     ['dayChange', 'Day length since yesterday', changeText(m.dayChange)],
     ['now', 'Sun now (this time of day)', degText(now)],
   ];
+  return { rows, zone, off };
+}
+
+// The bubble on a pin: every measure, the one colored in bold, and a way to take the pin out.
+function sunBubble(pin) {
+  const { rows, zone, off } = sunRows(pin);
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   const a = Math.abs(off);
   const utc = `UTC${off < 0 ? '−' : '+'}${Math.floor(a / 60)}${a % 60 ? `:${String(a % 60).padStart(2, '0')}` : ''}`;
   return `<div class="sun-bubble"><h3>${esc(pin.name)}</h3><table>${rows.map(([k, label, v]) =>
     `<tr${k === state.sun.measure ? ' class="on"' : ''}><td>${label}</td><td>${esc(v)}</td></tr>`).join('')}</table>`
-    + `<p class="zone">${esc(state.sun.date)} · ${esc(zone)}, ${utc}</p></div>`;
+    + `<p class="zone">${esc(state.sun.date)} · ${esc(zone)}, ${utc}</p>`
+    + `<button class="suggest sun-remove" type="button" data-pin="${state.sun.pins.indexOf(pin)}">Remove this pin</button></div>`;
 }
 
-async function addSunPin(lat, lon) {
-  const pin = { lat, lon, name: `${lat.toFixed(3)}, ${lon.toFixed(3)}` };
-  pin.marker = L.circleMarker([lat, lon], { radius: 6, color: '#ffffff', weight: 2, fillColor: '#8f5424', fillOpacity: 1 })
+function placeSunPin(pin) {
+  pin.marker = L.circleMarker([pin.lat, pin.lon], { radius: 6, color: '#ffffff', weight: 2, fillColor: '#8f5424', fillOpacity: 1 })
     .bindPopup(() => sunBubble(pin), { minWidth: 300, maxWidth: 300 })
     .addTo(sunLayer);
   state.sun.pins.push(pin);
+  return pin;
+}
+
+async function addSunPin(lat, lon) {
+  const pin = placeSunPin({ lat, lon, name: `${lat.toFixed(3)}, ${lon.toFixed(3)}` });
+  saveSunPins();
+  sunPinsChanged();
   pin.marker.openPopup();
   pin.name = await placeName(lat, lon);
+  saveSunPins();
   if (pin.marker.isPopupOpen()) pin.marker.setPopupContent(sunBubble(pin));
 }
+
+function removeSunPin(pin) {
+  sunLayer.removeLayer(pin.marker);
+  state.sun.pins = state.sun.pins.filter((p) => p !== pin);
+  saveSunPins();
+  sunPinsChanged();
+}
+
+function sunPinsChanged() {
+  const n = state.sun.pins.length;
+  $('sun-kml').disabled = n === 0;
+  $('sun-clear').disabled = n === 0;
+  $('sun-count').textContent = n ? `${n} pin${n === 1 ? '' : 's'} kept.` : '';
+}
+
+for (const p of loadSunPins()) placeSunPin(p);
+sunPinsChanged();
+// Caught on the way down, as Leaflet stops clicks in a popup from bubbling, and the bubble's content is rebuilt as it redraws.
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest?.('.sun-remove');
+  if (!btn) return;
+  const pin = state.sun.pins[Number(btn.dataset.pin)];
+  if (pin) removeSunPin(pin);
+}, true);
 
 function setSunDate(iso) {
   state.sun.date = iso;
@@ -2939,6 +2988,17 @@ $('sun-measure').addEventListener('change', () => {
 $('sun-clear').addEventListener('click', () => {
   for (const pin of state.sun.pins) sunLayer.removeLayer(pin.marker);
   state.sun.pins = [];
+  saveSunPins();
+  sunPinsChanged();
+});
+$('sun-kml').addEventListener('click', () => {
+  if (!state.sun.pins.length) return;
+  const pins = state.sun.pins.map((pin) => {
+    const { rows, zone } = sunRows(pin);
+    return { name: pin.name, lat: pin.lat, lon: pin.lon, rows: [...rows.map(([, label, v]) => [label, v]), ['Time zone', zone]] };
+  });
+  const kml = core.sunKml({ name: `Sun on ${state.sun.date}`, date: state.sun.date, pins });
+  download(`reach-sun-${state.sun.date}.kml`, kml, 'application/vnd.google-earth.kml+xml');
 });
 // The "now" measure moves with the clock.
 setInterval(() => { if (state.tab === 'sun' && state.sun.measure === 'now' && !sunTimer) drawSun(); }, 60000);

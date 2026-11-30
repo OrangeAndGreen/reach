@@ -526,7 +526,11 @@
       <p id="sun-about" class="hint"></p>
       <p id="sun-hover" class="sun-hover" aria-live="polite">Point at the map for its value.</p>
 
-      <p class="hint">Click the map for a pin with every measure at that spot. <button id="sun-clear" class="suggest" type="button">Clear pins</button></p>
+      <p class="hint">Click the map for a pin with every measure at that spot. Pins are kept between visits. <span id="sun-count"></span></p>
+      <div class="actions">
+        <button id="sun-kml" type="button" disabled>Download KML</button>
+        <button id="sun-clear" class="suggest" type="button" disabled>Clear pins</button>
+      </div>
       <p class="hint">Worked out in the browser from NOAA's solar equations, good to about a minute. Twilight and golden hour are the evening's; the morning's mirror them. Golden hour is the sun from 6° up to 4° below the horizon. Time zones come from tz-lookup, with daylight saving for the date picked.</p>
     </div>
   </section>

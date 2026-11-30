@@ -61,7 +61,10 @@ when the sun reaches it. Four tools on one map:
   click it for a pin whose bubble shows every measure. All of it is worked out
   in the browser (NOAA's solar equations in `sun.js`, good to about a minute),
   with each point's time zone from tz-lookup and its offset, daylight saving
-  included, from the browser's `Intl`. The pins aren't kept yet.
+  included, from the browser's `Intl`. Pins are kept between visits, each
+  measured again for whatever date is picked, and a bubble's Remove takes one
+  out. **Download KML** saves them as points for Google Earth, every measure on
+  the picked date in each one's description and ExtendedData.
 
 Reach keeps what it reads between visits, in the browser's IndexedDB, so a
 place you come back to costs no new download: the elevation tiles (up to 3,000,

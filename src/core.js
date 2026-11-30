@@ -410,6 +410,31 @@ export function escapeXml(s) {
   return String(s).replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' })[c]);
 }
 
+/**
+ * The Sun tab's pins as a KML document: a point each, named, with every
+ * measure for the date as its description and as ExtendedData, so Google
+ * Earth shows them as a table. pins: [{ name, lat, lon, rows: [[label, value]] }].
+ */
+export function sunKml({ name, date, pins }) {
+  const marks = pins
+    .map((p) => {
+      const desc = [`${date}`, ...p.rows.map(([label, value]) => `${label}: ${value}`)].join('\n');
+      const data = p.rows.map(([label, value]) => `<Data name="${escapeXml(label)}"><value>${escapeXml(value)}</value></Data>`).join('');
+      return `  <Placemark><name>${escapeXml(p.name)}</name><description>${escapeXml(desc)}</description><styleUrl>#sun</styleUrl>` +
+        `<ExtendedData>${data}</ExtendedData><Point><coordinates>${p.lon.toFixed(5)},${p.lat.toFixed(5)},0</coordinates></Point></Placemark>`;
+    })
+    .join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+<Document>
+  <name>${escapeXml(name)}</name>
+  <Style id="sun"><IconStyle><color>${kmlColor('#d4561a')}</color></IconStyle></Style>
+${marks}
+</Document>
+</kml>
+`;
+}
+
 /** "#2a78d6" plus an alpha 0-1 as KML's aabbggrr. */
 export function kmlColor(hex, alpha = 1) {
   const h = hex.replace('#', '');
