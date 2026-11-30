@@ -2905,22 +2905,78 @@ function sunRows(pin) {
   return { rows, zone, off };
 }
 
-// The bubble on a pin: every measure, the one colored in bold, and a way to take the pin out.
+// The bubble on a pin: a small card. Sunrise, day length and sunset across the
+// top, the day's light as a strip from midnight to midnight, then the rest as
+// small figures. The measure the map is colored by is picked out.
+const BAND_COLORS = { day: '#fbd977', low: '#f2a65a', civil: '#8197cc', nautical: '#4a5d9e', astronomical: '#2e3b70', night: '#1a2142' };
+const BAND_NAMES = { day: 'Sun 6° up or more', low: 'Sun up, under 6°', civil: 'Civil twilight', nautical: 'Nautical twilight', astronomical: 'Astronomical twilight', night: 'Night' };
 function sunBubble(pin) {
-  const { rows, zone, off } = sunRows(pin);
-  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const day = sun.dayMs(state.sun.date);
+  const zone = zoneAt(pin.lat, pin.lon);
+  const off = offsetOn(zone, day);
+  const m = sun.measures(pin.lat, pin.lon, day, off);
+  const now = sun.altitude(pin.lat, pin.lon, day + utcMinuteNow());
+  const esc = (v) => String(v).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const on = (...keys) => (keys.includes(state.sun.measure) ? ' on' : '');
   const a = Math.abs(off);
   const utc = `UTC${off < 0 ? '−' : '+'}${Math.floor(a / 60)}${a % 60 ? `:${String(a % 60).padStart(2, '0')}` : ''}`;
-  return `<div class="sun-bubble"><h3>${esc(pin.name)}</h3><table>${rows.map(([k, label, v]) =>
-    `<tr${k === state.sun.measure ? ' class="on"' : ''}><td>${label}</td><td>${esc(v)}</td></tr>`).join('')}</table>`
-    + `<p class="zone">${esc(state.sun.date)} · ${esc(zone)}, ${utc}</p>`
-    + `<button class="suggest sun-remove" type="button" data-pin="${state.sun.pins.indexOf(pin)}">Remove this pin</button></div>`;
+  // A clock time with a small am/pm; a length as "9h 13m".
+  const clock = (v) => {
+    const [t, ap] = clockText(v).split(' ');
+    return `${t}<small>${ap}</small>`;
+  };
+  const len = (v) => {
+    const r = Math.round(v);
+    return r < 60 ? `${r}<small>m</small>` : `${Math.floor(r / 60)}<small>h</small> ${String(r % 60).padStart(2, '0')}<small>m</small>`;
+  };
+  const lightLen = (l) => (l.minutes == null ? `<span class="none">${l.state === 'white' ? 'never ends' : '—'}</span>` : len(l.minutes));
+  const fig = (keys, value, label, title = '') =>
+    `<div class="fig${on(...keys)}"${title ? ` title="${esc(title)}"` : ''}><b>${value}</b><span>${label}</span></div>`;
+  // The change since yesterday, short: "+2m 05s", or "+23s" under a minute.
+  const change = signed(m.dayChange, (v) => {
+    const s = Math.round(v * 60);
+    return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
+  });
+
+  // Top row: a polar day or night has no sunrise or sunset, so the middle says so.
+  const top = m.state
+    ? `<div class="top polar"><b>${SUN_STATES[m.state].label}</b></div>`
+    : `<div class="top">${fig(['sunrise'], `<i>↑</i>${clock(m.sunrise)}`, 'sunrise')}`
+      + fig(['dayLength', 'nightLength'], len(m.dayLength), `day <em class="${on('dayChange')}">${change}</em>`,
+        `Night ${lengthText(m.nightLength)}; ${changeText(m.dayChange)} since yesterday`)
+      + fig(['sunset'], `${clock(m.sunset)}<i>↓</i>`, 'sunset') + '</div>';
+
+  // The strip: each light as a hard-edged stretch of color, with solar noon and this minute marked.
+  const bands = sun.dayBands(pin.lat, pin.lon, day, off);
+  const pct = (v) => `${((v / 1440) * 100).toFixed(2)}%`;
+  const stops = bands.map((b) => `${BAND_COLORS[b.light]} ${pct(b.from)} ${pct(b.to)}`).join(', ');
+  const nowAt = (((utcMinuteNow() / 60000 + off) % 1440) + 1440) % 1440;
+  const strip = `<div class="strip" style="background: linear-gradient(to right, ${stops})" title="${esc(bands.map((b) =>
+    `${clockText(b.from)}–${clockText(b.to % 1440)}  ${BAND_NAMES[b.light]}`).join('\n'))}">`
+    + `<span class="noon" style="left: ${pct(m.noon)}"></span><span class="now" style="left: ${pct(nowAt)}"></span></div>`
+    + '<div class="hours"><span>12a</span><span>6a</span><span>12p</span><span>6p</span><span>12a</span></div>';
+
+  const behind = Math.abs(m.behind) < 0.5 ? 'on time' : `${Math.round(Math.abs(m.behind))}m ${m.behind > 0 ? 'late' : 'early'}`;
+  const figs = '<div class="figs">'
+    + fig(['noon', 'behind'], clock(m.noon), `solar noon · ${behind}`, `Solar noon, ${behindText(m.behind)}`)
+    + fig(['noonAltitude'], degText(m.noonAltitude), 'highest', "The sun's highest angle")
+    + fig(['now'], degText(now), 'sun now', "The sun's height at this time of day on the date picked")
+    + '</div><div class="figs four">'
+    + fig(['civil'], lightLen(m.twilight.civil), 'civil', 'Civil twilight: sunset until the sun is 6° down')
+    + fig(['nautical'], lightLen(m.twilight.nautical), 'nautical', 'Nautical twilight: sunset until 12° down')
+    + fig(['astronomical'], lightLen(m.twilight.astronomical), 'astro', 'Astronomical twilight: sunset until 18° down')
+    + fig(['golden'], lightLen(m.golden), 'golden', 'Golden hour: the sun from 6° up to 4° down')
+    + '</div>';
+
+  return `<div class="sun-bubble"><h3 title="${esc(pin.name)}">${esc(pin.name)}</h3>${top}${strip}${figs}`
+    + `<p class="zone"><span>${esc(state.sun.date)} · ${esc(zone)}, ${utc}</span>`
+    + `<button class="sun-remove" type="button" data-pin="${state.sun.pins.indexOf(pin)}">Remove</button></p></div>`;
 }
 
 function placeSunPin(pin) {
   pin.marker = L.circleMarker([pin.lat, pin.lon], { radius: 6, color: '#ffffff', weight: 2, fillColor: '#8f5424', fillOpacity: 1 })
     // Several bubbles can stand open at once, to compare places: opening one, or clicking the map for a new pin, leaves the rest.
-    .bindPopup(() => sunBubble(pin), { minWidth: 300, maxWidth: 300, autoClose: false, closeOnClick: false })
+    .bindPopup(() => sunBubble(pin), { minWidth: 256, maxWidth: 256, autoClose: false, closeOnClick: false })
     .addTo(sunLayer);
   state.sun.pins.push(pin);
   return pin;

@@ -135,3 +135,34 @@ test('viewRange widens one value everywhere into a thin band', () => {
   const d = sun.viewRange([0, 0], { lo: -6, hi: 6, diverging: true });
   assert.ok(d.lo < 0 && d.hi > 0);
 });
+
+test('lights by altitude', () => {
+  assert.equal(sun.lightAt(30), 'day');
+  assert.equal(sun.lightAt(2), 'low');
+  assert.equal(sun.lightAt(-3), 'civil');
+  assert.equal(sun.lightAt(-10), 'nautical');
+  assert.equal(sun.lightAt(-15), 'astronomical');
+  assert.equal(sun.lightAt(-40), 'night');
+});
+
+test('day bands cover the clock day and put daylight around solar noon', () => {
+  const day = sun.dayMs('2026-06-21');
+  const bands = sun.dayBands(boston.lat, boston.lon, day, -240);
+  assert.equal(bands[0].from, 0);
+  assert.equal(bands[bands.length - 1].to, 1440);
+  for (let i = 1; i < bands.length; i++) {
+    assert.equal(bands[i].from, bands[i - 1].to);
+    assert.notEqual(bands[i].light, bands[i - 1].light);
+  }
+  assert.equal(bands[0].light, 'night');
+  const noon = sun.measures(boston.lat, boston.lon, day, -240).noon;
+  assert.equal(bands.find((b) => b.from <= noon && noon < b.to).light, 'day');
+  // the sun is up (day or low) for the day length, to within a few steps
+  const up = bands.filter((b) => b.light === 'day' || b.light === 'low').reduce((s, b) => s + b.to - b.from, 0);
+  near(up, sun.measures(boston.lat, boston.lon, day, -240).dayLength, 10);
+});
+
+test('day bands in the polar day are one light, never night', () => {
+  const bands = sun.dayBands(78.2, 15.6, sun.dayMs('2026-06-21'), 120);
+  assert.ok(bands.every((b) => b.light === 'day'));
+});

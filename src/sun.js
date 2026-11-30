@@ -170,3 +170,30 @@ export function viewRange(values, { lo, hi, diverging = false }) {
   }
   return { lo: min, hi: max };
 }
+
+/** The light at a sun altitude, from 'day' (6° up or more) down through 'low' (up, but under 6°) and the three twilights to 'night'. */
+export function lightAt(alt) {
+  if (alt >= GOLDEN_TOP) return 'day';
+  if (alt >= HORIZON) return 'low';
+  if (alt >= TWILIGHT.civil) return 'civil';
+  if (alt >= TWILIGHT.nautical) return 'nautical';
+  if (alt >= TWILIGHT.astronomical) return 'astronomical';
+  return 'night';
+}
+
+/**
+ * A place's day on the local clock, midnight to midnight, as runs of one light:
+ * [{ from, to, light }] in clock minutes, from 0 to 1,440 with no gaps. offset
+ * is the clock's offset from UTC in minutes; the sun is sampled every step
+ * minutes, so a run's ends are good to about that.
+ */
+export function dayBands(lat, lon, day, offset, step = 5) {
+  const runs = [];
+  for (let t = 0; t < 1440; t += step) {
+    const light = lightAt(altitude(lat, lon, day + (t + step / 2 - offset) * 60000));
+    const last = runs[runs.length - 1];
+    if (last && last.light === light) last.to = Math.min(1440, t + step);
+    else runs.push({ from: t, to: Math.min(1440, t + step), light });
+  }
+  return runs;
+}
