@@ -57,7 +57,10 @@ when the sun reaches it. Four tools on one map:
   4° below), the change in day length since yesterday, or the sun's height at
   this time of day (the day/night line). Places where the sun never rises or
   never sets, or twilight never ends, get their own colors. Pick a date or play
-  through the year, two days a frame. Point at the map for the value there;
+  through the year, two days a frame. **Color scale** stretches the colors over
+  the whole range of the measure, or over only what the view shows, so a small
+  difference stands out and the key follows each pan and zoom (a diverging
+  measure stays centered on 12:00 or no change). Point at the map for the value there;
   click it for a pin whose bubble shows every measure. All of it is worked out
   in the browser (NOAA's solar equations in `sun.js`, good to about a minute),
   with each point's time zone from tz-lookup and its offset, daylight saving

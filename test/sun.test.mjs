@@ -118,3 +118,20 @@ test('sun pins as KML: a point each, every measure as description and data, text
   assert.equal(kml.match(/<Placemark>/g).length, 1);
   assert.equal(sunKml({ name: 'x', date: 'd', pins: [] }).includes('<Placemark>'), false);
 });
+
+test('viewRange fits the values on show and skips cells with none', () => {
+  assert.deepEqual(sun.viewRange([300, NaN, 420, 360], { lo: 240, hi: 600 }), { lo: 300, hi: 420 });
+  assert.deepEqual(sun.viewRange(new Float32Array([NaN, NaN]), { lo: 0, hi: 1440 }), { lo: 0, hi: 1440 });
+});
+
+test('viewRange keeps a diverging ramp centered', () => {
+  assert.deepEqual(sun.viewRange([1, 2, 4], { lo: -6, hi: 6, diverging: true }), { lo: -4, hi: 4 });
+  assert.deepEqual(sun.viewRange([700, 730], { lo: 600, hi: 840, diverging: true }), { lo: 700, hi: 740 });
+});
+
+test('viewRange widens one value everywhere into a thin band', () => {
+  const r = sun.viewRange([500, 500], { lo: 0, hi: 1440 });
+  assert.ok(r.lo < 500 && r.hi > 500 && r.hi - r.lo > 0);
+  const d = sun.viewRange([0, 0], { lo: -6, hi: 6, diverging: true });
+  assert.ok(d.lo < 0 && d.hi > 0);
+});

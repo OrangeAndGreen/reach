@@ -141,3 +141,32 @@ export function measures(lat, lon, day, offset) {
     dayChange: dayLength - yesterday,
   };
 }
+
+/**
+ * The color range that fits the values on show, for scaling the colors to the
+ * view. values is any array of numbers (NaN for cells with no value); lo and
+ * hi are the measure's full range. A diverging ramp stays centered on the
+ * middle of its full range (12:00, or no change), so its two colors keep their
+ * meaning. With no values the full range comes back, and a range too thin to
+ * color (one value everywhere) is widened to a ten-thousandth of the full one.
+ */
+export function viewRange(values, { lo, hi, diverging = false }) {
+  let min = Infinity, max = -Infinity;
+  for (const v of values) {
+    if (!Number.isFinite(v)) continue;
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  if (min > max) return { lo, hi };
+  const floor = (hi - lo) * 1e-4;
+  if (diverging) {
+    const c = (lo + hi) / 2;
+    const half = Math.max(Math.abs(min - c), Math.abs(max - c), floor / 2);
+    return { lo: c - half, hi: c + half };
+  }
+  if (max - min < floor) {
+    const m = (min + max) / 2;
+    return { lo: m - floor / 2, hi: m + floor / 2 };
+  }
+  return { lo: min, hi: max };
+}

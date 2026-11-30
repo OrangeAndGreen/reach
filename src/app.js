@@ -38,6 +38,7 @@ function saveSettings() {
       limits: $('limits').value,
       detail: $('detail').value,
       sunMeasure: state.sun?.measure,
+      sunScale: state.sun?.scale,
     }));
   } catch { /* storage blocked: settings just aren't remembered */ }
 }
@@ -2741,8 +2742,9 @@ const todayIso = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
-state.sun = { measure: SUN_MEASURES[saved.sunMeasure] ? saved.sunMeasure : 'dayLength', date: todayIso(), pins: [] };
+state.sun = { measure: SUN_MEASURES[saved.sunMeasure] ? saved.sunMeasure : 'dayLength', scale: saved.sunScale === 'view' ? 'view' : 'full', date: todayIso(), pins: [] };
 $('sun-measure').value = state.sun.measure;
+$('sun-scale').value = state.sun.scale;
 $('sun-date').value = state.sun.date;
 
 const sunLayer = L.layerGroup();
@@ -2813,18 +2815,18 @@ function drawSun() {
   const seen = new Set();
   for (let i = 0; i < g.w * g.h; i++) {
     const r = sunRead(g.lat[i], g.lon[i], g.zones[g.zone[i]], day, def, nowMs);
+    g.values[i] = r.state ? NaN : r.value;
+    g.states[i] = r.state || null;
+    if (r.state) seen.add(r.state);
+  }
+  // The full range, or just what's on show, so the colors stretch across the view.
+  const range = state.sun.scale === 'view'
+    ? sun.viewRange(g.values, { lo: def.lo, hi: def.hi, diverging: def.ramp === 'div' })
+    : { lo: def.lo, hi: def.hi };
+  for (let i = 0; i < g.w * g.h; i++) {
     let c;
-    if (r.state) {
-      c = stateRgb[r.state];
-      seen.add(r.state);
-      g.values[i] = NaN;
-      g.states[i] = r.state;
-    } else {
-      const t = Math.max(0, Math.min(1, (r.value - def.lo) / (def.hi - def.lo)));
-      c = table[Math.round(t * 255)];
-      g.values[i] = r.value;
-      g.states[i] = null;
-    }
+    if (g.states[i]) c = stateRgb[g.states[i]];
+    else c = table[Math.round(Math.max(0, Math.min(1, (g.values[i] - range.lo) / (range.hi - range.lo))) * 255)];
     img.data.set([c.r, c.g, c.b, 255], i * 4);
   }
   ctx.putImageData(img, 0, 0);
@@ -2836,18 +2838,22 @@ function drawSun() {
     sunOverlay.setUrl(url);
     sunOverlay.setBounds(g.bounds);
   }
-  drawSunKey(def, seen);
+  drawSunKey(def, seen, range);
   for (const pin of state.sun.pins) if (pin.marker.isPopupOpen()) pin.marker.setPopupContent(sunBubble(pin));
 }
 
-function drawSunKey(def, seen) {
-  $('sun-key-title').textContent = def.title;
+function drawSunKey(def, seen, range) {
+  const full = range.lo === def.lo && range.hi === def.hi;
+  $('sun-key-title').textContent = full ? def.title : `${def.title}, in this view`;
   const colors = def.ramp === 'div' ? DIV : SEQ;
   $('sun-ramp').style.background = `linear-gradient(to right, ${colors.join(', ')})`;
-  $('sun-ticks').replaceChildren(...def.ticks.map((v) => {
+  // The view's range has no round numbers to mark, so its ends and middle are marked to the minute or tenth of a degree.
+  const ticks = full ? def.ticks.map((v) => [v, def.tick(v)])
+    : [range.lo, (range.lo + range.hi) / 2, range.hi].map((v) => [v, def.fmt(v)]);
+  $('sun-ticks').replaceChildren(...ticks.map(([v, text]) => {
     const s = document.createElement('span');
-    s.style.left = `${((v - def.lo) / (def.hi - def.lo)) * 100}%`;
-    s.textContent = def.tick(v);
+    s.style.left = `${((v - range.lo) / (range.hi - range.lo)) * 100}%`;
+    s.textContent = text;
     return s;
   }));
   $('sun-states').replaceChildren(...[...seen].map((k) => {
@@ -2980,6 +2986,11 @@ $('sun-play').addEventListener('click', () => {
 });
 $('sun-today').addEventListener('click', () => setSunDate(todayIso()));
 $('sun-date').addEventListener('change', () => { if ($('sun-date').value) setSunDate($('sun-date').value); });
+$('sun-scale').addEventListener('change', () => {
+  state.sun.scale = $('sun-scale').value;
+  saveSettings();
+  drawSun();
+});
 $('sun-measure').addEventListener('change', () => {
   state.sun.measure = $('sun-measure').value;
   saveSettings();
