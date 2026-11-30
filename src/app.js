@@ -2919,7 +2919,8 @@ function sunBubble(pin) {
 
 function placeSunPin(pin) {
   pin.marker = L.circleMarker([pin.lat, pin.lon], { radius: 6, color: '#ffffff', weight: 2, fillColor: '#8f5424', fillOpacity: 1 })
-    .bindPopup(() => sunBubble(pin), { minWidth: 300, maxWidth: 300 })
+    // Several bubbles can stand open at once, to compare places: opening one, or clicking the map for a new pin, leaves the rest.
+    .bindPopup(() => sunBubble(pin), { minWidth: 300, maxWidth: 300, autoClose: false, closeOnClick: false })
     .addTo(sunLayer);
   state.sun.pins.push(pin);
   return pin;
