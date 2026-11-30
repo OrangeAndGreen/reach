@@ -61,11 +61,11 @@ when the sun reaches it. Four tools on one map:
   the whole range of the measure, or over only what the view shows, so a small
   difference stands out and the key follows each pan and zoom (a diverging
   measure stays centered on 12:00 or no change). Point at the map for the value there;
-  click it for a pin whose bubble shows every measure. All of it is worked out
+  click it for a pin whose card shows every measure: sunrise, day length and its change since yesterday, and sunset across the top, the day's light as a strip from midnight to midnight (day, low sun, the three twilights, night, with solar noon and this minute marked), then solar noon, the highest angle, the sun now, and the twilights' and golden hour's lengths. The measure the map is colored by is picked out, and any number of cards can stay open side by side. All of it is worked out
   in the browser (NOAA's solar equations in `sun.js`, good to about a minute),
   with each point's time zone from tz-lookup and its offset, daylight saving
   included, from the browser's `Intl`. Pins are kept between visits, each
-  measured again for whatever date is picked, and a bubble's Remove takes one
+  measured again for whatever date is picked, and a card's Remove takes one
   out. **Download KML** saves them as points for Google Earth, every measure on
   the picked date in each one's description and ExtendedData.
 
