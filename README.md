@@ -1,7 +1,7 @@
 # Reach
 
-How high, and how far, you can get from a place, and a piece of it to print.
-Three tools on one map:
+How high, and how far, you can get from a place, a piece of it to print, and
+when the sun reaches it. Four tools on one map:
 
 - **Height**: for each distance from a place, the highest ground anywhere
   within it. Compare up to eight places on one graph. Boston climbs gradually to
@@ -49,6 +49,19 @@ Three tools on one map:
   tracks and buildings keep 1 mm clear of a bin. A bin too near the edge, in a
   rounded corner, over another or across a seam between pieces is left out,
   and its card says why.
+
+- **Sun**: the map colored by daylight on one date, to explore time zones and
+  the sun: sunrise or sunset on the local clock, day or night length, the sun's
+  highest angle, solar noon on the clock (red where the sun runs behind it),
+  civil, nautical or astronomical twilight, golden hour (the sun from 6° up to
+  4° below), the change in day length since yesterday, or the sun's height at
+  this time of day (the day/night line). Places where the sun never rises or
+  never sets, or twilight never ends, get their own colors. Pick a date or play
+  through the year, two days a frame. Point at the map for the value there;
+  click it for a pin whose bubble shows every measure. All of it is worked out
+  in the browser (NOAA's solar equations in `sun.js`, good to about a minute),
+  with each point's time zone from tz-lookup and its offset, daylight saving
+  included, from the browser's `Intl`. The pins aren't kept yet.
 
 Reach keeps what it reads between visits, in the browser's IndexedDB, so a
 place you come back to costs no new download: the elevation tiles (up to 3,000,

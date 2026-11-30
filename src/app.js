@@ -3,6 +3,7 @@
 import * as core from './core.js';
 import { lineChart, focusSeries } from './chart.js';
 import * as store from './store.js';
+import * as sun from './sun.js';
 
 const TERRARIUM = (z, x, y) => `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`;
 const OSRM = 'https://router.project-osrm.org/table/v1/driving/';
@@ -36,6 +37,7 @@ function saveSettings() {
       printTab: state.printTab,
       limits: $('limits').value,
       detail: $('detail').value,
+      sunMeasure: state.sun?.measure,
     }));
   } catch { /* storage blocked: settings just aren't remembered */ }
 }
@@ -116,6 +118,7 @@ map.on('click', async (e) => {
   if (justDragged) return;
   const lat = e.latlng.lat;
   const lon = ((e.latlng.lng + 540) % 360) - 180;
+  if (state.tab === 'sun') { addSunPin(lat, lon); return; }
   const name = await placeName(lat, lon);
   if (state.tab === 'height') addPlace({ name, lat, lon });
   else if (state.tab === 'drive') setOrigin({ name, lat, lon });
@@ -141,8 +144,9 @@ async function placeName(lat, lon) {
 function setTab(tab) {
   state.tab = tab;
   for (const b of document.querySelectorAll('.tabs button')) b.setAttribute('aria-selected', String(b.dataset.tab === tab));
-  for (const t of ['height', 'drive', 'print']) $(`pane-${t}`).hidden = tab !== t;
-  for (const layer of [heightLayer, hoverLayer, driveLayer, printLayer]) map.removeLayer(layer);
+  for (const t of ['height', 'drive', 'print', 'sun']) $(`pane-${t}`).hidden = tab !== t;
+  for (const layer of [heightLayer, hoverLayer, driveLayer, printLayer, sunLayer]) map.removeLayer(layer);
+  if (tab !== 'sun') stopSunPlay();
   if (tab !== 'print') setPreviewBig(false);
   if (tab === 'height') {
     heightLayer.addTo(map);
@@ -152,10 +156,13 @@ function setTab(tab) {
     driveLayer.addTo(map);
     drawDrive();
     fitDrive();
-  } else {
+  } else if (tab === 'print') {
     printLayer.addTo(map);
     drawPrintSquare(true);
     if (!state.model) buildModel();
+  } else {
+    sunLayer.addTo(map);
+    drawSun();
   }
   saveSettings();
 }
@@ -2650,6 +2657,291 @@ $('print-candidate').addEventListener('change', () => {
   hint.textContent = `${candidate.note} Set to ${core.formatSide(c.sideKm, state.units)} across${extras.length ? `, with ${extras.join(' and ')}` : ''}.`;
   hint.hidden = false;
 });
+
+// ---------- sun tool ----------
+
+// The map colored by one measure of the sun on one date, worked out cell by
+// cell for the view on show: no server, so it redraws as the map moves.
+const SUN_CELL = 6; // px per colored cell
+const SEQ = ['#fde4cf', '#fbc59c', '#f8a266', '#f47230', '#d4561a', '#a63f10', '#76290a']; // orange, light to dark: blue would vanish into the sea
+const DIV = ['#0e3d7e', '#2370cd', '#6aabf1', '#cce3fd', '#efefef', '#fcd9cc', '#f5a98f', '#e0583c', '#a3200f'];
+const SUN_STATES = {
+  day: { label: 'Sun never sets', color: '#ffe95c' },
+  night: { label: 'Sun never rises', color: '#333333' },
+  white: { label: 'Never gets that dark', color: '#c7b8e8' },
+};
+const lut = (colors) => {
+  const f = d3.piecewise(d3.interpolateLab, colors);
+  return Array.from({ length: 256 }, (_, i) => d3.rgb(f(i / 255)));
+};
+const SEQ_LUT = lut(SEQ), DIV_LUT = lut(DIV);
+
+function clockText(min) {
+  const m = Math.round(min) % 1440, h = Math.floor(m / 60), mm = String(m % 60).padStart(2, '0');
+  return `${(h + 11) % 12 + 1}:${mm} ${h < 12 ? 'am' : 'pm'}`;
+}
+function hourText(min) {
+  const h = Math.round(min / 60) % 24;
+  return h === 0 ? 'midnight' : h === 12 ? 'noon' : `${(h + 11) % 12 + 1} ${h < 12 ? 'am' : 'pm'}`;
+}
+function lengthText(min) {
+  const m = Math.round(min);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} m`;
+}
+const signed = (v, text) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${text(Math.abs(v))}`;
+const changeText = (v) => signed(v, (a) => {
+  const s = Math.round(a * 60);
+  return `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`;
+});
+const behindText = (v) => (Math.abs(v) < 0.5 ? 'on the clock' : `${Math.round(Math.abs(v))} min ${v > 0 ? 'behind' : 'ahead of'} the clock`);
+const degText = (v) => `${v.toFixed(1)}°`;
+
+// Each measure: how to read it from sun.measures, its color range and its ticks.
+// A twilight or the golden hour reads a state when that light doesn't happen.
+const light = (pick) => (m) => (pick(m).minutes == null ? { state: pick(m).state } : { value: pick(m).minutes });
+const SUN_MEASURES = {
+  sunrise: { title: 'Sunrise on the clock', ramp: 'seq', lo: 240, hi: 600, fmt: clockText, tick: hourText, ticks: [240, 360, 480, 600],
+    read: (m) => (m.state ? { state: m.state } : { value: m.sunrise }), about: "Light to dark: earlier to later. A time zone's west edge sees the sun last." },
+  sunset: { title: 'Sunset on the clock', ramp: 'seq', lo: 900, hi: 1320, fmt: clockText, tick: hourText, ticks: [900, 1020, 1140, 1260],
+    read: (m) => (m.state ? { state: m.state } : { value: m.sunset }), about: 'Light to dark: earlier to later.' },
+  dayLength: { title: 'Day length', ramp: 'seq', lo: 0, hi: 1440, fmt: lengthText, tick: (v) => `${v / 60} h`, ticks: [0, 360, 720, 1080, 1440],
+    read: (m) => ({ value: m.dayLength }), about: 'Sunrise to sunset.' },
+  nightLength: { title: 'Night length', ramp: 'seq', lo: 0, hi: 1440, fmt: lengthText, tick: (v) => `${v / 60} h`, ticks: [0, 360, 720, 1080, 1440],
+    read: (m) => ({ value: m.nightLength }), about: 'Sunset to sunrise.' },
+  noonAltitude: { title: "Sun's highest angle", ramp: 'seq', lo: 0, hi: 90, fmt: degText, tick: (v) => `${v}°`, ticks: [0, 30, 60, 90],
+    read: (m) => ({ value: m.noonAltitude }), about: 'How high the sun stands above the horizon at solar noon. Below 0 it stays down all day.' },
+  noon: { title: 'Solar noon on the clock', ramp: 'div', lo: 600, hi: 840, fmt: clockText, tick: clockText, ticks: [600, 660, 720, 780, 840],
+    read: (m) => ({ value: m.noon }), about: 'When the sun is highest. Red: the sun runs behind the clock (west in its zone, or on daylight time). Blue: it runs ahead.' },
+  civil: { title: 'Civil twilight', ramp: 'seq', lo: 20, hi: 120, fmt: lengthText, tick: lengthText, ticks: [20, 60, 120],
+    read: light((m) => m.twilight.civil), about: 'Sunset until the sun is 6° down: light enough to see by.' },
+  nautical: { title: 'Nautical twilight', ramp: 'seq', lo: 40, hi: 160, fmt: lengthText, tick: lengthText, ticks: [40, 100, 160],
+    read: light((m) => m.twilight.nautical), about: 'Sunset until the sun is 12° down: the horizon at sea fades out.' },
+  astronomical: { title: 'Astronomical twilight', ramp: 'seq', lo: 60, hi: 200, fmt: lengthText, tick: lengthText, ticks: [60, 120, 200],
+    read: light((m) => m.twilight.astronomical), about: 'Sunset until the sun is 18° down: the sky fully dark.' },
+  golden: { title: 'Golden hour', ramp: 'seq', lo: 30, hi: 180, fmt: lengthText, tick: lengthText, ticks: [30, 90, 180],
+    read: light((m) => m.golden), about: 'The sun from 6° up to 4° below the horizon, in the evening.' },
+  dayChange: { title: 'Change in day length since yesterday', ramp: 'div', lo: -6, hi: 6, fmt: changeText, tick: (v) => signed(v, (a) => `${a} min`), ticks: [-6, -3, 0, 3, 6],
+    read: (m) => ({ value: m.dayChange }), about: 'Red: days growing. Blue: shrinking. Fastest near the equinoxes, far from the equator.' },
+  now: { title: "Sun's height right now", ramp: 'div', lo: -60, hi: 60, fmt: degText, tick: (v) => `${v}°`, ticks: [-60, -30, 0, 30, 60],
+    read: null, about: "At this minute's time of day (UTC) on the date picked. Gray is the day/night line, red is daylight." },
+};
+
+const todayIso = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+state.sun = { measure: SUN_MEASURES[saved.sunMeasure] ? saved.sunMeasure : 'dayLength', date: todayIso(), pins: [] };
+$('sun-measure').value = state.sun.measure;
+$('sun-date').value = state.sun.date;
+
+const sunLayer = L.layerGroup();
+let sunOverlay = null;
+let sunGrid = null; // the view's cells: lat, lon and time zone each, kept while the map stays put
+const sunOffsets = new Map(); // `${zone}|${day}` -> minutes
+
+function zoneAt(lat, lon) {
+  try { return tzlookup(Math.max(-89.9, Math.min(89.9, lat)), lon); } catch { return 'Etc/GMT'; }
+}
+function offsetOn(zone, day) {
+  const key = `${zone}|${day}`;
+  if (!sunOffsets.has(key)) {
+    let off;
+    try { off = sun.zoneOffset(zone, day + 43200000); } catch { off = 0; }
+    sunOffsets.set(key, off);
+  }
+  return sunOffsets.get(key);
+}
+const wrapLon = (lon) => ((lon + 540) % 360) - 180;
+const utcMinuteNow = () => {
+  const t = new Date();
+  return (t.getUTCHours() * 60 + t.getUTCMinutes()) * 60000;
+};
+
+function sunCells() {
+  const size = map.getSize();
+  const w = Math.ceil(size.x / SUN_CELL), h = Math.ceil(size.y / SUN_CELL);
+  const nw = map.containerPointToLatLng([0, 0]);
+  const key = `${w}x${h}|${map.getZoom()}|${nw.lat.toFixed(6)},${nw.lng.toFixed(6)}`;
+  if (sunGrid && sunGrid.key === key) return sunGrid;
+  const lat = new Float32Array(w * h), lon = new Float32Array(w * h), zone = new Uint16Array(w * h);
+  const zones = [], index = new Map();
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = map.containerPointToLatLng([(x + 0.5) * SUN_CELL, (y + 0.5) * SUN_CELL]);
+      const i = y * w + x;
+      lat[i] = Math.max(-89.9, Math.min(89.9, p.lat));
+      lon[i] = wrapLon(p.lng);
+      const z = zoneAt(lat[i], lon[i]);
+      if (!index.has(z)) { index.set(z, zones.length); zones.push(z); }
+      zone[i] = index.get(z);
+    }
+  }
+  const se = map.containerPointToLatLng([w * SUN_CELL, h * SUN_CELL]);
+  sunGrid = { key, w, h, lat, lon, zone, zones, bounds: L.latLngBounds(nw, se), values: new Float32Array(w * h), states: [] };
+  return sunGrid;
+}
+
+// One cell's reading: { value } or { state }.
+function sunRead(lat, lon, zone, day, def, nowMs) {
+  if (!def.read) return { value: sun.altitude(lat, lon, day + nowMs) };
+  return def.read(sun.measures(lat, lon, day, offsetOn(zone, day)));
+}
+
+function drawSun() {
+  if (state.tab !== 'sun') return;
+  const def = SUN_MEASURES[state.sun.measure];
+  const day = sun.dayMs(state.sun.date);
+  const nowMs = utcMinuteNow();
+  const g = sunCells();
+  const canvas = document.createElement('canvas');
+  canvas.width = g.w; canvas.height = g.h;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(g.w, g.h);
+  const table = def.ramp === 'div' ? DIV_LUT : SEQ_LUT;
+  const stateRgb = Object.fromEntries(Object.entries(SUN_STATES).map(([k, s]) => [k, d3.rgb(s.color)]));
+  const seen = new Set();
+  for (let i = 0; i < g.w * g.h; i++) {
+    const r = sunRead(g.lat[i], g.lon[i], g.zones[g.zone[i]], day, def, nowMs);
+    let c;
+    if (r.state) {
+      c = stateRgb[r.state];
+      seen.add(r.state);
+      g.values[i] = NaN;
+      g.states[i] = r.state;
+    } else {
+      const t = Math.max(0, Math.min(1, (r.value - def.lo) / (def.hi - def.lo)));
+      c = table[Math.round(t * 255)];
+      g.values[i] = r.value;
+      g.states[i] = null;
+    }
+    img.data.set([c.r, c.g, c.b, 255], i * 4);
+  }
+  ctx.putImageData(img, 0, 0);
+  const url = canvas.toDataURL();
+  if (!sunOverlay) {
+    sunOverlay = L.imageOverlay(url, g.bounds, { opacity: 0.78, interactive: false, className: 'sun-overlay' });
+    sunLayer.addLayer(sunOverlay);
+  } else {
+    sunOverlay.setUrl(url);
+    sunOverlay.setBounds(g.bounds);
+  }
+  drawSunKey(def, seen);
+  for (const pin of state.sun.pins) if (pin.marker.isPopupOpen()) pin.marker.setPopupContent(sunBubble(pin));
+}
+
+function drawSunKey(def, seen) {
+  $('sun-key-title').textContent = def.title;
+  const colors = def.ramp === 'div' ? DIV : SEQ;
+  $('sun-ramp').style.background = `linear-gradient(to right, ${colors.join(', ')})`;
+  $('sun-ticks').replaceChildren(...def.ticks.map((v) => {
+    const s = document.createElement('span');
+    s.style.left = `${((v - def.lo) / (def.hi - def.lo)) * 100}%`;
+    s.textContent = def.tick(v);
+    return s;
+  }));
+  $('sun-states').replaceChildren(...[...seen].map((k) => {
+    const s = document.createElement('span');
+    s.style.setProperty('--swatch', SUN_STATES[k].color);
+    s.textContent = SUN_STATES[k].label;
+    return s;
+  }));
+  $('sun-about').textContent = def.about;
+}
+
+map.on('mousemove', (e) => {
+  if (state.tab !== 'sun' || !sunGrid) return;
+  const p = e.containerPoint;
+  const x = Math.floor(p.x / SUN_CELL), y = Math.floor(p.y / SUN_CELL);
+  if (x < 0 || y < 0 || x >= sunGrid.w || y >= sunGrid.h) return;
+  const i = y * sunGrid.w + x;
+  const def = SUN_MEASURES[state.sun.measure];
+  const st = sunGrid.states[i];
+  const value = st ? SUN_STATES[st].label : def.fmt(sunGrid.values[i]);
+  $('sun-hover').textContent = `${value} · ${sunGrid.lat[i].toFixed(1)}, ${sunGrid.lon[i].toFixed(1)} · ${sunGrid.zones[sunGrid.zone[i]]}`;
+});
+map.on('moveend resize', () => { if (state.tab === 'sun') drawSun(); });
+
+// The bubble on a pin: every measure, the one colored in bold.
+function sunBubble(pin) {
+  const day = sun.dayMs(state.sun.date);
+  const zone = zoneAt(pin.lat, pin.lon);
+  const off = offsetOn(zone, day);
+  const m = sun.measures(pin.lat, pin.lon, day, off);
+  const now = sun.altitude(pin.lat, pin.lon, day + utcMinuteNow());
+  const when = (v) => (v == null ? SUN_STATES[m.state].label : clockText(v));
+  const lightText = (l) => (l.minutes == null ? SUN_STATES[l.state].label : lengthText(l.minutes));
+  const rows = [
+    ['sunrise', 'Sunrise', when(m.sunrise)],
+    ['sunset', 'Sunset', when(m.sunset)],
+    ['dayLength', 'Day length', lengthText(m.dayLength)],
+    ['nightLength', 'Night length', lengthText(m.nightLength)],
+    ['noonAltitude', 'Highest angle', degText(m.noonAltitude)],
+    ['noon', 'Solar noon', clockText(m.noon)],
+    ['behind', 'Sun against the clock', behindText(m.behind)],
+    ['civil', 'Civil twilight', lightText(m.twilight.civil)],
+    ['nautical', 'Nautical twilight', lightText(m.twilight.nautical)],
+    ['astronomical', 'Astronomical twilight', lightText(m.twilight.astronomical)],
+    ['golden', 'Golden hour', lightText(m.golden)],
+    ['dayChange', 'Day length since yesterday', changeText(m.dayChange)],
+    ['now', 'Sun now (this time of day)', degText(now)],
+  ];
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const a = Math.abs(off);
+  const utc = `UTC${off < 0 ? '−' : '+'}${Math.floor(a / 60)}${a % 60 ? `:${String(a % 60).padStart(2, '0')}` : ''}`;
+  return `<div class="sun-bubble"><h3>${esc(pin.name)}</h3><table>${rows.map(([k, label, v]) =>
+    `<tr${k === state.sun.measure ? ' class="on"' : ''}><td>${label}</td><td>${esc(v)}</td></tr>`).join('')}</table>`
+    + `<p class="zone">${esc(state.sun.date)} · ${esc(zone)}, ${utc}</p></div>`;
+}
+
+async function addSunPin(lat, lon) {
+  const pin = { lat, lon, name: `${lat.toFixed(3)}, ${lon.toFixed(3)}` };
+  pin.marker = L.circleMarker([lat, lon], { radius: 6, color: '#ffffff', weight: 2, fillColor: '#8f5424', fillOpacity: 1 })
+    .bindPopup(() => sunBubble(pin), { minWidth: 300, maxWidth: 300 })
+    .addTo(sunLayer);
+  state.sun.pins.push(pin);
+  pin.marker.openPopup();
+  pin.name = await placeName(lat, lon);
+  if (pin.marker.isPopupOpen()) pin.marker.setPopupContent(sunBubble(pin));
+}
+
+function setSunDate(iso) {
+  state.sun.date = iso;
+  $('sun-date').value = iso;
+  drawSun();
+}
+
+// Play steps two days a frame through the date's year, round and round.
+let sunTimer = null;
+function stopSunPlay() {
+  clearInterval(sunTimer);
+  sunTimer = null;
+  $('sun-play').setAttribute('aria-pressed', 'false');
+  $('sun-play').textContent = 'Play the year';
+}
+$('sun-play').addEventListener('click', () => {
+  if (sunTimer) { stopSunPlay(); return; }
+  $('sun-play').setAttribute('aria-pressed', 'true');
+  $('sun-play').textContent = 'Pause';
+  sunTimer = setInterval(() => {
+    const year = Number(state.sun.date.slice(0, 4));
+    let next = sun.dayMs(state.sun.date) + 2 * 86400000;
+    if (new Date(next).getUTCFullYear() !== year) next = Date.UTC(year, 0, 1);
+    setSunDate(sun.isoDay(next));
+  }, 120);
+});
+$('sun-today').addEventListener('click', () => setSunDate(todayIso()));
+$('sun-date').addEventListener('change', () => { if ($('sun-date').value) setSunDate($('sun-date').value); });
+$('sun-measure').addEventListener('change', () => {
+  state.sun.measure = $('sun-measure').value;
+  saveSettings();
+  drawSun();
+});
+$('sun-clear').addEventListener('click', () => {
+  for (const pin of state.sun.pins) sunLayer.removeLayer(pin.marker);
+  state.sun.pins = [];
+});
+// The "now" measure moves with the clock.
+setInterval(() => { if (state.tab === 'sun' && state.sun.measure === 'now' && !sunTimer) drawSun(); }, 60000);
 
 // ---------- small helpers ----------
 
