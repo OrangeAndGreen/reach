@@ -2839,7 +2839,7 @@ function drawSun() {
     sunOverlay.setBounds(g.bounds);
   }
   drawSunKey(def, seen, range);
-  for (const pin of state.sun.pins) if (pin.marker.isPopupOpen()) pin.marker.setPopupContent(sunBubble(pin));
+  for (const pin of state.sun.pins) refreshSunCard(pin);
 }
 
 function drawSunKey(def, seen, range) {
@@ -2973,6 +2973,18 @@ function sunBubble(pin) {
     + `<button class="sun-remove" type="button" data-pin="${state.sun.pins.indexOf(pin)}">Remove</button></p></div>`;
 }
 
+// A card's new content, without the pan to fit it that Leaflet makes on every
+// update: the pan redraws the map, the redraw refreshes every open card, and two
+// cards cut off at opposite edges would pan back and forth for ever. A card
+// still pans into view when it opens.
+function refreshSunCard(pin) {
+  if (!pin.marker.isPopupOpen()) return;
+  const popup = pin.marker.getPopup();
+  popup.options.autoPan = false;
+  popup.setContent(sunBubble(pin));
+  popup.options.autoPan = true;
+}
+
 function placeSunPin(pin) {
   pin.marker = L.circleMarker([pin.lat, pin.lon], { radius: 6, color: '#ffffff', weight: 2, fillColor: '#8f5424', fillOpacity: 1 })
     // Several bubbles can stand open at once, to compare places: opening one, or clicking the map for a new pin, leaves the rest.
@@ -2989,7 +3001,7 @@ async function addSunPin(lat, lon) {
   pin.marker.openPopup();
   pin.name = await placeName(lat, lon);
   saveSunPins();
-  if (pin.marker.isPopupOpen()) pin.marker.setPopupContent(sunBubble(pin));
+  refreshSunCard(pin);
 }
 
 function removeSunPin(pin) {
