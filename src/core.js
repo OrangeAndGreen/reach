@@ -1036,6 +1036,7 @@ export function printKml({ centre, set, model = null, stlFile = '', made = new D
     ['waters', 'Water of your own (each its own placemark, with its level in mm up, negative sunk)', set.waters?.length ?? 0],
     ['bins', 'Bins cut into the top (each its own placemark, at its centre)', set.bins?.length ?? 0],
     ['binClearanceMm', 'Bin clearance added to the length and width (mm)', set.binClearMm ?? BIN_CLEARANCE_MM],
+    ['marks', 'Marks (each its own placemark, a point with its marker, size, level and label)', set.marks?.length ?? 0],
     ['piecesAcross', 'Pieces across (each one model width)', cols],
     ['piecesDown', 'Pieces down', rows],
   ];
@@ -1149,6 +1150,8 @@ export function printKml({ centre, set, model = null, stlFile = '', made = new D
     return `  <Placemark><name>${escapeXml(`Bin: ${bin.name}`)}</name><ExtendedData>${data}</ExtendedData><Point><coordinates>${g.lon},${g.lat},0</coordinates></Point></Placemark>
 `;
   }).join('');
+  // each mark a point of its own, where it was put, so it moves with the ground and not with the print
+  const markPlacemarks = (set.marks || []).map(markPlacemark).join('');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2">
 <Document>
@@ -1156,7 +1159,8 @@ export function printKml({ centre, set, model = null, stlFile = '', made = new D
   <Style id="square"><LineStyle><color>ff24548f</color><width>3</width></LineStyle><PolyStyle><color>2224548f</color></PolyStyle></Style>${set.tracks?.length ? `
   <Style id="track"><LineStyle><color>${kmlColor(TRACK_COLOUR)}</color><width>3</width></LineStyle></Style>` : ''}${set.waters?.length ? `
   <Style id="water"><LineStyle><color>${kmlColor(WATER_COLOUR)}</color><width>2</width></LineStyle><PolyStyle><color>${kmlColor(WATER_COLOUR, 0.4)}</color></PolyStyle></Style>` : ''}${plan ? `
-  <Style id="piece"><LineStyle><color>ff24548f</color><width>1.5</width></LineStyle><PolyStyle><fill>0</fill></PolyStyle></Style>` : ''}
+  <Style id="piece"><LineStyle><color>ff24548f</color><width>1.5</width></LineStyle><PolyStyle><fill>0</fill></PolyStyle></Style>` : ''}${set.marks?.length ? `
+  <Style id="mark"><IconStyle><color>${kmlColor(MARK_COLOR)}</color></IconStyle></Style>` : ''}
   <Placemark id="reach-print">
     <name>${escapeXml(`${set.sideKm} km print area`)}</name>
     <description>${description}${tables}</description>
@@ -1167,7 +1171,7 @@ ${data(derived)}
     </ExtendedData>
     <Polygon><tessellate>1</tessellate><outerBoundaryIs><LinearRing><coordinates>${coordText(ring)}</coordinates></LinearRing></outerBoundaryIs></Polygon>
   </Placemark>
-${piecePlacemarks}${trackPlacemarks}${waterPlacemarks}${binPlacemarks}  <Placemark><name>${escapeXml(centre.name)}</name><Point><coordinates>${centre.lon.toFixed(6)},${centre.lat.toFixed(6)},0</coordinates></Point></Placemark>
+${piecePlacemarks}${trackPlacemarks}${waterPlacemarks}${binPlacemarks}${markPlacemarks}  <Placemark><name>${escapeXml(centre.name)}</name><Point><coordinates>${centre.lon.toFixed(6)},${centre.lat.toFixed(6)},0</coordinates></Point></Placemark>
 </Document>
 </kml>
 `;
@@ -1251,6 +1255,8 @@ export function parsePrintKml(text) {
       // files from before bins have none
       bins: parseBins(text),
       binClearMm: values.binClearanceMm == null ? BIN_CLEARANCE_MM : num('binClearanceMm', 0, 5),
+      // files from before marks have none
+      marks: parseMarkKml(text),
       // files from before tracks have none
       tracks: parseTrackKml(text).filter((t) => t.levelMm != null).map(({ name, lines, levelMm }) => {
         if (!Number.isFinite(levelMm) || Math.abs(levelMm) > 10) throw new Error(`the track "${name}"'s level is out of range`);
@@ -1434,12 +1440,13 @@ export function unprintable(text = '') {
 
 /**
  * What the label under a print says: set.labelText's lines (customLines),
- * then with set.label the centre, the ground covered, and the height
- * stretch, with the depth stretch when the sea floor has its own. wrap is
- * the line the coordinates are on, or null without them.
+ * then the marks' key (set.keyLines, "1 NAME" each, from keyLines), then
+ * with set.label the centre, the ground covered, and the height stretch,
+ * with the depth stretch when the sea floor has its own. wrap is the line
+ * the coordinates are on, or null without them.
  */
 export function labelLines(centre, set, piece = null) {
-  const own = [...(piece ? [pieceLine(piece, set)] : []), ...customLines(set.labelText)];
+  const own = [...(piece ? [pieceLine(piece, set)] : []), ...customLines(set.labelText), ...(set.keyLines || [])];
   return { lines: [...own, ...(set.label ? infoLines(centre, set) : [])], wrap: set.label ? own.length : null };
 }
 
@@ -2487,39 +2494,12 @@ export function convexApart(p, q) {
  * bin it overlaps).
  */
 export function binCells(rings, n, widthMm, { base = null, cornerMm = 0, corners = null } = {}) {
-  const step = widthMm / (n - 1), m = n - 1;
-  const has = (i, j) => i >= 0 && j >= 0 && i < m && j < m && (!base || base[j * m + i]);
+  const m = n - 1;
   const removed = new Uint8Array(m * m);
   const placed = [], left = [];
-  const r = Math.min(cornerMm, widthMm / 2);
-  const inCorner = ([x, y]) => {
-    const cx = x < r + step ? 0 : x > widthMm - r - step ? 1 : null;
-    const cy = y < r + step ? 0 : y > widthMm - r - step ? 1 : null;
-    return r > 0 && cx != null && cy != null && (!corners || corners[cy ? (cx ? 2 : 3) : cx]);
-  };
   rings.forEach((ring, index) => {
-    if (ring.some(([x, y]) => x < step || y < step || x > widthMm - step || y > widthMm - step)) {
-      left.push({ index, why: 'edge' });
-      return;
-    }
-    const own = new Set();
-    for (const [x, y] of densify(ring, step / 2)) {
-      const ci = Math.floor(x / step), cj = Math.floor(m - y / step);
-      for (let j = cj - 1; j <= cj + 1; j++) for (let i = ci - 1; i <= ci + 1; i++) own.add(j * m + i);
-    }
-    const xs = ring.map((p) => p[0]), ys = ring.map((p) => p[1]);
-    for (let j = Math.floor(m - Math.max(...ys) / step); j <= Math.ceil(m - Math.min(...ys) / step); j++) {
-      for (let i = Math.floor(Math.min(...xs) / step); i <= Math.ceil(Math.max(...xs) / step); i++) {
-        if (inRing([(i + 0.5) * step, (m - j - 0.5) * step], ring)) own.add(j * m + i);
-      }
-    }
-    const clear = [...own].every((k) => {
-      const i = k % m, j = (k - i) / m;
-      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) if (!has(i + di, j + dj)) return false;
-      return true;
-    });
-    if (!clear) { left.push({ index, why: 'edge' }); return; }
-    if (ring.some(inCorner)) { left.push({ index, why: 'corner' }); return; }
+    const { why, own } = ringFit(ring, n, widthMm, { base, cornerMm, corners });
+    if (why) { left.push({ index, why }); return; }
     const other = placed.find((k) => !convexApart(ring, rings[k]));
     if (other != null) { left.push({ index, why: 'overlap', other }); return; }
     for (const k of own) removed[k] = 1;
@@ -2528,6 +2508,45 @@ export function binCells(rings, n, widthMm, { base = null, cornerMm = 0, corners
   const cells = new Uint8Array(m * m);
   for (let k = 0; k < m * m; k++) cells[k] = (!base || base[k]) && !removed[k] ? 1 : 0;
   return { cells: unpinch(cells, m), placed, left };
+}
+
+/**
+ * Whether a ring (model mm, on an n x n grid widthMm across) sits on the
+ * print, as binCells asks of a bin: with a whole cell of printed ground
+ * between the cells it covers and the print's edge (or a seam), and clear of a
+ * square's rounded corners. base, cornerMm and corners are as binCells takes
+ * them. Returns { why, own }: why null, 'edge' or 'corner', and own the cells
+ * (index j * (n - 1) + i) within a cell of the ring, when it fits.
+ */
+export function ringFit(ring, n, widthMm, { base = null, cornerMm = 0, corners = null } = {}) {
+  const step = widthMm / (n - 1), m = n - 1;
+  const has = (i, j) => i >= 0 && j >= 0 && i < m && j < m && (!base || base[j * m + i]);
+  const r = Math.min(cornerMm, widthMm / 2);
+  const inCorner = ([x, y]) => {
+    const cx = x < r + step ? 0 : x > widthMm - r - step ? 1 : null;
+    const cy = y < r + step ? 0 : y > widthMm - r - step ? 1 : null;
+    return r > 0 && cx != null && cy != null && (!corners || corners[cy ? (cx ? 2 : 3) : cx]);
+  };
+  if (ring.some(([x, y]) => x < step || y < step || x > widthMm - step || y > widthMm - step)) return { why: 'edge', own: null };
+  const own = new Set();
+  for (const [x, y] of densify(ring, step / 2)) {
+    const ci = Math.floor(x / step), cj = Math.floor(m - y / step);
+    for (let j = cj - 1; j <= cj + 1; j++) for (let i = ci - 1; i <= ci + 1; i++) own.add(j * m + i);
+  }
+  const xs = ring.map((p) => p[0]), ys = ring.map((p) => p[1]);
+  for (let j = Math.floor(m - Math.max(...ys) / step); j <= Math.ceil(m - Math.min(...ys) / step); j++) {
+    for (let i = Math.floor(Math.min(...xs) / step); i <= Math.ceil(Math.max(...xs) / step); i++) {
+      if (inRing([(i + 0.5) * step, (m - j - 0.5) * step], ring)) own.add(j * m + i);
+    }
+  }
+  const clear = [...own].every((k) => {
+    const i = k % m, j = (k - i) / m;
+    for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) if (!has(i + di, j + dj)) return false;
+    return true;
+  });
+  if (!clear) return { why: 'edge', own: null };
+  if (ring.some(inCorner)) return { why: 'corner', own: null };
+  return { why: null, own };
 }
 
 /**
@@ -2630,6 +2649,317 @@ export function linesClearOf(ways, rings, minMm = 0) {
 /** Buildings (placeBuildings') less any whose footprint meets one of rings (convex). */
 export function buildingsClearOf(buildings, rings) {
   return buildings.filter(({ rings: [outer] }) => rings.every((ring) => convexApart(convexHull(outer), ring)));
+}
+
+// ---------- marks ----------
+// Placemarks on a print, each at a GPS point: a marker raised from the ground
+// or sunk into it, or a hole cut the way a bin is for a pin, a magnet or an
+// LED, and, when asked for, a number beside it with "1 NAME" in the label
+// underneath.
+
+/**
+ * The markers a mark can take, with the size (mm across on the model) and the
+ * level (mm, positive raised, negative sunk) a new one starts at. A hole is
+ * cut as a round bin: its size is the thing's diameter, the bins' clearance
+ * is added, and its depth is the level's size.
+ */
+export const MARKERS = {
+  dot: { name: 'Dot', sizeMm: 3, levelMm: 0.8 },
+  ring: { name: 'Ring', sizeMm: 6, levelMm: 0.8 },
+  cross: { name: 'Cross', sizeMm: 6, levelMm: 0.8 },
+  star: { name: 'Star', sizeMm: 8, levelMm: 0.8 },
+  triangle: { name: 'Triangle', sizeMm: 6, levelMm: 0.8 },
+  post: { name: 'Post', sizeMm: 1.6, levelMm: 6 },
+  pin: { name: 'Hole for a pin', sizeMm: 1, levelMm: -8, hole: true },
+  magnet: { name: 'Hole for a magnet', sizeMm: 6, levelMm: -3, hole: true },
+  led: { name: 'Hole for a 5 mm LED', sizeMm: 5, levelMm: -5, hole: true },
+};
+/** What a mark says in the label underneath: nothing, or its number beside it and "1 NAME" in the key. */
+export const MARK_LABELS = { none: 'None', key: 'Numbered' };
+/** A mark's color on the map and in the preview. */
+export const MARK_COLOR = '#0e8a7d';
+/** The narrowest stroke of a ring or a cross (mm): two lines of a 0.4 mm nozzle. */
+export const MARK_STROKE_MM = 0.8;
+/** The smallest and largest a mark can be across (mm on the model). */
+export const MARK_SIZE_MIN_MM = 0.5;
+export const MARK_SIZE_MAX_MM = 50;
+/** A mark's number: one font pixel (mm), how far it stands over the ground (mm), and its gap from the marker (mm). */
+export const MARK_NUMBER_PX_MM = 0.5;
+export const MARK_NUMBER_MM = 0.6;
+export const MARK_NUMBER_GAP_MM = 0.8;
+/** How far a raised marker's solid reaches into the ground under it (mm), so it never floats. */
+const MARK_SINK_MM = 0.2;
+
+/** A size typed in, held to MARK_SIZE_MIN_MM to MARK_SIZE_MAX_MM and to 0.1 mm; null when the text isn't a number. */
+export function parseMarkSizeMm(text) {
+  const t = String(text ?? '').trim().replace(/\s*mm$/i, '').replace(',', '.');
+  if (!/^(\d+\.?\d*|\.\d+)$/.test(t)) return null;
+  return Math.max(MARK_SIZE_MIN_MM, Math.min(MARK_SIZE_MAX_MM, Math.round(Number(t) * 10) / 10));
+}
+
+/** A new mark at a point, with its marker's size and level. */
+export function newMark({ name = 'Mark', lat, lon }, marker = 'dot') {
+  const key = MARKERS[marker] ? marker : 'dot', m = MARKERS[key];
+  return { name, lat, lon, marker: key, sizeMm: m.sizeMm, levelMm: m.levelMm, turn: 0, label: 'none' };
+}
+
+/** Whether a mark is a hole, cut as a bin is. */
+export const isHole = (mark) => Boolean(MARKERS[mark.marker]?.hole);
+
+/** A ring's or cross's stroke for a marker sizeMm across (mm). */
+export const markStroke = (sizeMm) => Math.max(MARK_STROKE_MM, Math.round(sizeMm * 0.2 * 100) / 100);
+
+/**
+ * A marker's outline in model mm, centered on at and turned clockwise by turn
+ * degrees: a list of rings, the first counter-clockwise and any others
+ * clockwise holes (only a ring has one). A dot and a post are circles sizeMm
+ * across, a cross a plus sign with arms sizeMm end to end, a star five points
+ * reaching a circle sizeMm across, a triangle pointing up with its corners on
+ * that circle, and a ring a circle with a hole that leaves a stroke
+ * (markStroke) round it, or a dot when it is too small for one. Curves are
+ * split every step mm at most.
+ */
+export function markRings({ marker, sizeMm, turn = 0 }, at, step = 0.5) {
+  const r = sizeMm / 2;
+  const t = (-turn * Math.PI) / 180, c = Math.cos(t), s = Math.sin(t);
+  const place = ([u, v]) => [at[0] + u * c - v * s, at[1] + u * s + v * c];
+  const circle = (radius) => {
+    const parts = Math.max(24, Math.ceil((2 * Math.PI * radius) / step));
+    return Array.from({ length: parts }, (_, k) => [radius * Math.cos((2 * Math.PI * k) / parts), radius * Math.sin((2 * Math.PI * k) / parts)]);
+  };
+  const polar = (count, reach) => Array.from({ length: count }, (_, k) => {
+    const a = Math.PI / 2 + (2 * Math.PI * k) / count;
+    return [reach(k) * Math.cos(a), reach(k) * Math.sin(a)];
+  });
+  const stroke = markStroke(sizeMm);
+  let rings;
+  if (marker === 'ring' && r - stroke >= 0.3) rings = [circle(r), circle(r - stroke).reverse()];
+  else if (marker === 'cross') {
+    const h = Math.min(stroke, sizeMm) / 2;
+    rings = [[[r, -h], [r, h], [h, h], [h, r], [-h, r], [-h, h], [-r, h], [-r, -h], [-h, -h], [-h, -r], [h, -r], [h, -h]]];
+  } else if (marker === 'star') rings = [polar(10, (k) => (k % 2 ? r * STAR_INNER : r))];
+  else if (marker === 'triangle') rings = [polar(3, () => r)];
+  else rings = [circle(r)];
+  return rings.map((ring) => ring.map(place));
+}
+
+/**
+ * A mark's number as rectangles (model mm, counter-clockwise) to raise: the
+ * label's font at pxMm a font pixel, each run of ink in a row its own
+ * rectangle, a hair taller so neighboring rows overlap, centered on at.
+ * Returns { rects, w, h }: w and h its size in mm.
+ */
+export function markNumber(text, at, pxMm = MARK_NUMBER_PX_MM) {
+  const { ink, w, h } = textInk([String(text)]);
+  const cell = pxMm / 2, x0 = at[0] - (w * cell) / 2, yTop = at[1] + (h * cell) / 2;
+  const rects = [];
+  ink.forEach((row, r) => {
+    for (let c = 0; c < w;) {
+      if (!row[c]) { c++; continue; }
+      let e = c;
+      while (e < w && row[e]) e++;
+      const ax = x0 + c * cell, bx = x0 + e * cell, top = yTop - r * cell + 0.01, bottom = yTop - (r + 1) * cell - 0.01;
+      rects.push([[ax, bottom], [bx, bottom], [bx, top], [ax, top]]);
+      c = e;
+    }
+  });
+  return { rects, w: w * cell, h: h * cell };
+}
+
+/**
+ * Where a mark's number goes: beside a marker radiusMm across from its middle
+ * at at, to the right, the left, above or below, whichever box fits the print
+ * first (ringFit, with base, cornerMm and corners) and keeps clear of avoid
+ * (convex rings). Returns the number's rectangles (markNumber's), or null
+ * when none fits.
+ */
+export function numberBeside(number, at, radiusMm, n, widthMm, { base = null, cornerMm = 0, corners = null, avoid = [] } = {}) {
+  const size = markNumber(number, [0, 0]);
+  const r = radiusMm + MARK_NUMBER_GAP_MM;
+  const spots = [[r + size.w / 2, 0], [-r - size.w / 2, 0], [0, r + size.h / 2], [0, -r - size.h / 2]];
+  const spot = spots.map(([u, v]) => [at[0] + u, at[1] + v]).find(([x, y]) => {
+    const box = [[x - size.w / 2, y - size.h / 2], [x + size.w / 2, y - size.h / 2], [x + size.w / 2, y + size.h / 2], [x - size.w / 2, y + size.h / 2]];
+    return !ringFit(box, n, widthMm, { base, cornerMm, corners }).why && avoid.every((ring) => convexApart(box, ring));
+  });
+  return spot ? markNumber(number, spot).rects : null;
+}
+
+/**
+ * Which marks fit on a piece, and where. marks are { mark, at, number } with
+ * at the mark's point in the piece's model mm (its frame's toMm) and number
+ * its number in the key, or null. Holes are left to the bins and skipped
+ * here. A mark is left out when its level is 0 ('level'), its point is off
+ * the piece or outside its shape ('outside'), its outline is too near the
+ * edge or a seam ('edge') or in a rounded corner ('corner') as ringFit says,
+ * or it meets one of avoid, convex rings it keeps clear of (the bins',
+ * 'bin'). Its number goes beside it (numberBeside); when there is no room,
+ * numberWhy is 'room'. n, widthMm, base, cornerMm and corners are as
+ * binCells takes them. Returns { placed, left }: placed { index, rings,
+ * number, numberRects }, left { index, why }.
+ */
+export function fitMarks(marks, n, widthMm, { base = null, cornerMm = 0, corners = null, avoid = [] } = {}) {
+  const step = widthMm / (n - 1), m = n - 1;
+  const placed = [], left = [];
+  marks.forEach(({ mark, at, number = null }, index) => {
+    if (isHole(mark)) return;
+    if (!mark.levelMm) { left.push({ index, why: 'level' }); return; }
+    const off = at[0] < 0 || at[1] < 0 || at[0] > widthMm || at[1] > widthMm;
+    const cell = Math.min(m - 1, Math.floor(m - at[1] / step)) * m + Math.min(m - 1, Math.floor(at[0] / step));
+    if (off || (base && !base[cell])) { left.push({ index, why: 'outside' }); return; }
+    const rings = markRings(mark, at, Math.min(0.5, step));
+    const { why } = ringFit(rings[0], n, widthMm, { base, cornerMm, corners });
+    if (why) { left.push({ index, why }); return; }
+    const hull = convexHull(rings[0]);
+    if (avoid.some((ring) => !convexApart(hull, ring))) { left.push({ index, why: 'bin' }); return; }
+    const out = { index, rings, number, numberRects: null };
+    if (number != null) {
+      out.numberRects = numberBeside(number, at, mark.sizeMm / 2, n, widthMm, { base, cornerMm, corners, avoid });
+      if (!out.numberRects) out.numberWhy = 'room';
+    }
+    placed.push(out);
+  });
+  return { placed, left };
+}
+
+/**
+ * The ground under a shape (rings, the first its outline): the lowest and
+ * highest of zMm at its outline and at the grid points inside it, and
+ * cellLow, the lowest grid point of any cell it touches.
+ */
+function groundUnder(rings, zMm, n, widthMm) {
+  const step = widthMm / (n - 1), m = n - 1, outer = rings[0];
+  const all = outer.map(([x, y]) => gridAt(zMm, n, widthMm, x, y));
+  const xs = outer.map((p) => p[0]), ys = outer.map((p) => p[1]);
+  let cellLow = Math.min(...all);
+  for (let j = Math.max(0, Math.floor(m - Math.max(...ys) / step)); j <= Math.min(m, Math.ceil(m - Math.min(...ys) / step)); j++) {
+    for (let i = Math.max(0, Math.floor(Math.min(...xs) / step)); i <= Math.min(m, Math.ceil(Math.max(...xs) / step)); i++) {
+      const z = zMm[j * n + i];
+      // the terrain over a grid cell is never below its lowest corner
+      cellLow = Math.min(cellLow, z);
+      if (inRing([i * step, (m - j) * step], outer)) all.push(z);
+    }
+  }
+  return { low: Math.min(...all), high: Math.max(...all), cellLow };
+}
+
+/**
+ * The raised marks among placed (fitMarks'), levels[k] the level of placed[k],
+ * and every number, as closed solids: STL triangles (three points each) to
+ * add to the terrain's. A marker's top is flat, its level over the highest
+ * ground under it, so it stands at least that high all round; its floor sits
+ * just under the lowest. A number stands MARK_NUMBER_MM over the ground under
+ * it, whatever its marker's level.
+ */
+export function markTriangles(placed, levels, zMm, n, widthMm) {
+  const tris = [];
+  const add = (rings, rise) => {
+    const g = groundUnder(rings, zMm, n, widthMm);
+    const bottom = Math.max(0, g.cellLow - MARK_SINK_MM);
+    for (const p of prism(rings, bottom, Math.max(bottom + 0.2, g.high + rise))) tris.push(p);
+  };
+  placed.forEach((p, k) => {
+    if (levels[k] > 0) add(p.rings, levels[k]);
+    for (const rect of p.numberRects || []) add([rect], MARK_NUMBER_MM);
+  });
+  return tris;
+}
+
+/**
+ * The sunk marks among placed (fitMarks'), levels[k] the level of placed[k],
+ * cut into an n x n grid in mm (row 0 north): the grid points inside a
+ * marker's outline or within half a grid step of it, so a fine stroke still
+ * takes a point all along, sunk to a flat floor its level under the lowest
+ * ground there, keeping minMm of model under it. Returns { mm, mask } as
+ * carveRoads does.
+ */
+export function carveMarks(mm, placed, levels, n, widthMm, minMm = 0.6) {
+  const step = widthMm / (n - 1), m = n - 1;
+  const bed = new Float64Array(n * n).fill(Infinity);
+  placed.forEach(({ rings }, k) => {
+    if (!(levels[k] < 0)) return;
+    const floor = groundUnder(rings, mm, n, widthMm).low + levels[k];
+    const xs = rings[0].map((p) => p[0]), ys = rings[0].map((p) => p[1]);
+    for (let j = Math.max(0, Math.floor(m - Math.max(...ys) / step) - 1); j <= Math.min(m, Math.ceil(m - Math.min(...ys) / step) + 1); j++) {
+      for (let i = Math.max(0, Math.floor(Math.min(...xs) / step) - 1); i <= Math.min(m, Math.ceil(Math.max(...xs) / step) + 1); i++) {
+        const p = [i * step, (m - j) * step];
+        const inside = inRing(p, rings[0]) && !rings.slice(1).some((h) => inRing(p, h));
+        if (inside || Math.min(...rings.map((ring) => distanceToRing(p, ring))) <= step / 2 + 1e-9) {
+          const q = j * n + i;
+          bed[q] = Math.min(bed[q], floor);
+        }
+      }
+    }
+  });
+  return setLevels(mm, bed, n, { minMm });
+}
+
+/** A hole mark as the round bin it is cut as, x and y mm right and up from the set's center. */
+export function holeBin(mark, x, y) {
+  return { name: mark.name, shape: 'circle', lengthMm: mark.sizeMm, widthMm: mark.sizeMm, depthMm: Math.max(0.5, Math.abs(mark.levelMm || 0)), from: 'low', x, y, turn: 0 };
+}
+
+/** Each mark's number in the key, in card order: its place among the marks labeled with one, or null. */
+export function markNumbers(marks) {
+  let k = 0;
+  return marks.map((m) => (m.label === 'key' ? ++k : null));
+}
+
+/** The key's lines for the label underneath, "1 NAME", for marks given as { number, name }, in number order. */
+export function keyLines(keyed) {
+  return [...keyed].sort((a, b) => a.number - b.number)
+    .map(({ number, name }) => `${number} ${String(name).trim().replace(/\s+/g, ' ').toUpperCase()}`.slice(0, LABEL_TEXT_CHARS));
+}
+
+/** A mark as a KML placemark: a Point at its spot, its settings beside it in ExtendedData. */
+export function markPlacemark(mark) {
+  const fields = { markName: mark.name, markMarker: mark.marker, markSizeMm: mark.sizeMm, markLevelMm: mark.levelMm, markTurnDeg: mark.turn || 0, markLabel: mark.label || 'none' };
+  const data = Object.entries(fields).map(([k, v]) => `<Data name="${k}"><value>${escapeXml(v)}</value></Data>`).join('');
+  return `  <Placemark><name>${escapeXml(mark.name)}</name><styleUrl>#mark</styleUrl><ExtendedData>${data}</ExtendedData><Point><coordinates>${mark.lon},${mark.lat},0</coordinates></Point></Placemark>
+`;
+}
+
+/**
+ * The marks in a KML file, one for each placemark with a Point, as newMark
+ * makes them: a mark a print's KML saved keeps its marker, size, level, turn
+ * and label (Data mark*), and any other point is a new dot. A bin's pin and a
+ * print's own center are left out. Names fall back as parseTrackKml's do.
+ * Throws when a saved mark's setting is out of range.
+ */
+export function parseMarkKml(text, fallback = 'Mark') {
+  const marks = [];
+  let unnamed = 0;
+  const print = text.includes('id="reach-print"');
+  for (const [, body] of text.matchAll(/<Placemark\b[^>]*>([\s\S]*?)<\/Placemark>/g)) {
+    if (body.includes('name="binShape"')) continue;
+    const point = body.match(/<Point\b[^>]*>[\s\S]*?<coordinates>([\s\S]*?)<\/coordinates>/);
+    if (!point) continue;
+    const [lon, lat] = point[1].trim().split(/\s+/)[0].split(',').map(Number);
+    if (!Number.isFinite(lon) || !Number.isFinite(lat) || Math.abs(lat) > 90 || Math.abs(lon) > 180) continue;
+    const v = {};
+    for (const m of body.matchAll(/<Data\s+name="(mark\w+)"[^>]*>[\s\S]*?<value>([\s\S]*?)<\/value>/g)) v[m[1]] = unescapeXml(m[2].trim());
+    // in a print's own KML the plain point is its center; its marks carry their fields
+    if (print && v.markMarker == null) continue;
+    const named = body.match(/<name>([\s\S]*?)<\/name>/)?.[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/, '$1').trim();
+    const name = v.markName || (named ? unescapeXml(named) : null);
+    const mark = newMark({ name, lat, lon });
+    if (v.markMarker != null) {
+      const num = (k, lo, hi) => {
+        const x = Number(v[k]);
+        if (v[k] == null || !Number.isFinite(x) || x < lo || x > hi) throw new Error(`the mark "${name}"'s ${k} is missing or out of range`);
+        return x;
+      };
+      if (!MARKERS[v.markMarker]) throw new Error(`the mark "${name}"'s marker is not one Reach makes`);
+      Object.assign(mark, {
+        marker: v.markMarker, sizeMm: num('markSizeMm', MARK_SIZE_MIN_MM, MARK_SIZE_MAX_MM), levelMm: num('markLevelMm', -LEVEL_MAX_MM, LEVEL_MAX_MM),
+        turn: v.markTurnDeg == null ? 0 : num('markTurnDeg', -360, 360), label: MARK_LABELS[v.markLabel] ? v.markLabel : 'none',
+      });
+    }
+    marks.push(mark);
+    if (!name) unnamed++;
+  }
+  let k = 0;
+  for (const m of marks) if (!m.name) m.name = unnamed > 1 ? `${fallback} ${++k}` : fallback;
+  return marks;
 }
 
 // ---------- buildings ----------
