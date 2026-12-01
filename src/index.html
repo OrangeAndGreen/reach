@@ -166,6 +166,7 @@
         <button id="print-tab-shape" role="tab" aria-selected="true" aria-controls="print-shape-panel" data-subtab="shape">Shape</button>
         <button id="print-tab-features" role="tab" aria-selected="false" aria-controls="print-features-panel" data-subtab="features" tabindex="-1">Features</button>
         <button id="print-tab-bins" role="tab" aria-selected="false" aria-controls="print-bins-panel" data-subtab="bins" tabindex="-1">Bins</button>
+        <button id="print-tab-marks" role="tab" aria-selected="false" aria-controls="print-marks-panel" data-subtab="marks" tabindex="-1">Marks</button>
       </div>
       <div id="print-shape-panel" class="subpane" role="tabpanel" aria-labelledby="print-tab-shape">
         <div class="row">
@@ -451,6 +452,23 @@
         </div>
         <ul id="print-bins" class="bins" hidden></ul>
         <p id="print-bins-hint" class="hint"></p>
+      </div>
+      <div id="print-marks-panel" class="subpane" role="tabpanel" aria-labelledby="print-tab-marks" hidden>
+        <p class="hint">Places marked on the print, each at its own point: a dot, ring, cross, star, triangle or post raised from the ground or sunk into it, or a hole for a pin, a magnet or an LED. A numbered mark gets its number beside it and a line in the label underneath.</p>
+        <div class="row">
+          <div class="field">
+            <label for="print-mark-marker">Add a mark as a</label>
+            <select id="print-mark-marker"></select>
+          </div>
+          <div class="field grow-0">
+            <div class="buttons">
+              <button id="print-mark-add" class="add" type="button">Add mark</button>
+              <button id="print-mark-import" class="add" type="button" title="Read a KML's points as marks (and its lines as tracks, its polygons as water)">Import KML</button>
+            </div>
+          </div>
+        </div>
+        <ul id="print-marks" class="bins marks" hidden></ul>
+        <p id="print-marks-hint" class="hint"></p>
       </div>
       <div class="row">
         <button id="print-run" class="primary">Build model</button>

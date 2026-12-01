@@ -65,6 +65,17 @@ function saveBins() {
   } catch { /* storage blocked: the bins just aren't remembered */ }
 }
 
+// Marks are kept apart too, as the bins are: each at its own point, so it stays put when the print moves.
+const MARKS = 'reach.marks';
+function loadMarks() {
+  try { return (JSON.parse(localStorage.getItem(MARKS)) || []).filter((m) => Number.isFinite(m.lat) && Number.isFinite(m.lon)); } catch { return []; }
+}
+function saveMarks() {
+  try {
+    localStorage.setItem(MARKS, JSON.stringify(state.marks.map(({ id, ...mark }) => mark)));
+  } catch { /* storage blocked: the marks just aren't remembered */ }
+}
+
 // Sun pins are kept apart too: a name and a spot each, measured again for whatever date is picked.
 const SUN_PINS = 'reach.sunpins';
 function loadSunPins() {
@@ -97,6 +108,8 @@ const state = {
   tracks: loadTracks().map((t, id) => ({ ...t, id })),
   // { id, name, shape, lengthMm, widthMm, depthMm, from, x, y, turn }: x and y mm right and up from the print's centre
   bins: loadBins().map((b, id) => ({ ...b, id })),
+  // { id, name, lat, lon, marker, sizeMm, levelMm, turn, label }, as core.newMark makes them
+  marks: loadMarks().map((m, id) => ({ ...m, id })),
 };
 if (saved.limits) $('limits').value = saved.limits;
 if (saved.detail) $('detail').value = saved.detail;
@@ -821,6 +834,7 @@ function printSettings() {
     waters: state.tracks.filter((t) => t.rings && t.levelMm).map(({ name, rings, levelMm }) => ({ name, rings, levelMm })),
     bins: state.bins.map((b) => ({ ...b })),
     binClearMm: binClearance(),
+    marks: state.marks.map((m) => ({ ...m })),
     cols,
     rows,
   };
@@ -974,6 +988,8 @@ function drawPrintSquare(fit) {
   edge.getElement().addEventListener('pointerdown', (e) => startDrag(e, false));
   const dot = L.circleMarker([centre.lat, centre.lon], { radius: 14, opacity: 0, fillOpacity: 0, className: 'print-grip print-dot' }).addTo(printLayer);
   dot.getElement().addEventListener('pointerdown', (e) => startDrag(e, true));
+  // the marks over the centre's grip, so a mark just added at the centre can be dragged off it
+  drawMarks(set, centre);
   if (!drag && (set.shape === 'square' || set.shape === 'rectangle')) drawStepArrows(wholeShape(set), centre);
   if (fit) map.fitBounds(rect.getBounds().pad(0.6));
 }
@@ -1090,6 +1106,21 @@ function binCuts(set) {
   return set.bins.flatMap((b) => core.binCopies(b, set.binClearMm).map((c, k) => ({ ...c, id: `${b.id}.${k}`, group: b.id })));
 }
 
+/**
+ * Every hole mark as the round bin it is cut as (core.holeBin), placed from
+ * where its point falls on the print centered on centre, with an id ("m" and
+ * the mark's) apart from the bins'.
+ */
+function holeCuts(set, centre = state.print) {
+  const holes = (set.marks || []).filter(core.isHole);
+  if (!holes.length) return [];
+  const { frame, mid } = binFrame(set, centre);
+  return holes.map((m) => {
+    const [x, y] = frame.toMm(m.lon, m.lat);
+    return { ...core.holeBin(m, x - mid, y - mid), id: `m${m.id}`, group: `m${m.id}` };
+  });
+}
+
 /** Where a set's centre sits on its frame, and the frame: bins are placed from there. */
 function binFrame(set, centre) {
   const plan = core.piecePlan(centre, set);
@@ -1156,6 +1187,72 @@ function endBinDrag() {
   justDragged = true;
   setTimeout(() => { justDragged = false; }, 0);
   binsChanged();
+}
+
+// ---------- marks on the map ----------
+// Each mark is drawn at its point as the print will have it, its marker's
+// outline turned with the print, with a dot to drag it by.
+
+function drawMarks(set, centre) {
+  if (!state.marks.length) return;
+  const { frame } = binFrame(set, centre);
+  const at = ([x, y]) => { const p = frame.toLonLat(x, y); return [p.lat, p.lon]; };
+  const results = state.model?.marks;
+  for (const mark of state.marks) {
+    const point = frame.toMm(mark.lon, mark.lat), hole = core.isHole(mark);
+    const rings = hole
+      ? [core.binRing(core.holeBin(mark, 0, 0), { origin: point, step: 1, clearanceMm: set.binClearMm })]
+      : core.markRings(mark, point, 1);
+    const outline = rings.map((r) => r.map(at));
+    const out = results?.get(mark.id)?.why != null;
+    L.polygon(outline, { color: '#ffffff', weight: 4, opacity: 0.9, fill: false, interactive: false }).addTo(printLayer);
+    L.polygon(outline, { color: core.MARK_COLOR, weight: 2, dashArray: out ? '3 4' : null, fill: true, fillOpacity: hole ? 0.1 : 0.45, interactive: false }).addTo(printLayer);
+    const dot = [mark.lat, mark.lon];
+    L.circleMarker(dot, { radius: 4, color: '#fff', weight: 1.5, fillColor: core.MARK_COLOR, fillOpacity: 1, interactive: false }).addTo(printLayer);
+    const grip = L.circleMarker(dot, { radius: 12, opacity: 0, fillOpacity: 0, className: 'print-grip print-dot' }).addTo(printLayer);
+    grip.bindTooltip(mark.name, { direction: 'top', offset: [0, -8] });
+    grip.getElement().addEventListener('pointerdown', (e) => startMarkDrag(e, mark));
+  }
+}
+
+let markDrag = null; // { mark, start, from, lat, lon, moved } while a mark is held
+
+function startMarkDrag(e, mark) {
+  if (e.button > 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+  map.dragging.disable();
+  const at = map.mouseEventToLatLng(e);
+  markDrag = { mark, start: map.mouseEventToContainerPoint(e), from: at, lat: mark.lat, lon: mark.lon, moved: false };
+  map.getContainer().classList.add('print-dragging');
+  document.addEventListener('pointermove', moveMarkDrag);
+  document.addEventListener('pointerup', endMarkDrag);
+  document.addEventListener('pointercancel', endMarkDrag);
+}
+
+function moveMarkDrag(e) {
+  if (!markDrag.moved && map.mouseEventToContainerPoint(e).distanceTo(markDrag.start) < 4) return;
+  markDrag.moved = true;
+  const at = map.mouseEventToLatLng(e);
+  // to a millionth of a degree, about 10 cm, as a GPS point is written
+  const round = (v) => Math.round(v * 1e6) / 1e6;
+  markDrag.mark.lat = round(Math.max(-85, Math.min(85, markDrag.lat + at.lat - markDrag.from.lat)));
+  markDrag.mark.lon = round(((markDrag.lon + at.lng - markDrag.from.lng + 540) % 360) - 180);
+  drawPrintSquare(false);
+}
+
+function endMarkDrag() {
+  document.removeEventListener('pointermove', moveMarkDrag);
+  document.removeEventListener('pointerup', endMarkDrag);
+  document.removeEventListener('pointercancel', endMarkDrag);
+  map.getContainer().classList.remove('print-dragging');
+  map.dragging.enable();
+  const { moved } = markDrag;
+  markDrag = null;
+  if (!moved) return;
+  justDragged = true;
+  setTimeout(() => { justDragged = false; }, 0);
+  marksChanged();
 }
 
 /** Centres the print on a point moved to on the map, named once the lookup answers. */
@@ -1398,7 +1495,7 @@ async function buildModel() {
     const step = set.widthMm / (n - 1);
     const fitBins = (piece, groundMm) => {
       const mid = plan.acrossMm / 2, origin = [mid - piece.x0, mid - piece.y0];
-      const mine = binCuts(set).filter((b) => [origin[0] + b.x, origin[1] + b.y].every((v) => v >= 0 && v <= set.widthMm));
+      const mine = [...binCuts(set), ...holeCuts(set, centre)].filter((b) => [origin[0] + b.x, origin[1] + b.y].every((v) => v >= 0 && v <= set.widthMm));
       const ring = (bin, growMm = 0) => core.binRing(bin, { origin, step, clearanceMm: set.binClearMm, growMm });
       const rings = mine.map((bin) => ring(bin));
       const fit = core.binCells(rings, n, set.widthMm, { base: cut?.cells, cornerMm: cut ? 0 : set.cornerMm, corners: split ? piece.corners : null });
@@ -1413,7 +1510,8 @@ async function buildModel() {
     };
     // The base grows, the same on every piece, until the deepest floor has enough under it.
     let binRaiseMm = 0;
-    if (set.bins.length) {
+    const anyCuts = set.bins.length > 0 || set.marks.some(core.isHole);
+    if (anyCuts) {
       for (const { piece, heights } of read) {
         for (const b of fitBins(piece, core.printHeights(heights, { ...pieceSet, lowM }, cut?.used).mm).placed) {
           binRaiseMm = Math.max(binRaiseMm, Math.ceil((core.BIN_FLOOR_MM - b.floorMm) * 10 - 1e-6) / 10);
@@ -1423,7 +1521,7 @@ async function buildModel() {
     const builtSet = binRaiseMm > 0 ? { ...pieceSet, baseMm: pieceSet.baseMm + binRaiseMm } : pieceSet;
     const pieces = read.map(({ piece, heights, placed, buildings }) => {
       const scaled = core.printHeights(heights, { ...builtSet, lowM }, cut?.used);
-      const bins = set.bins.length ? fitBins(piece, scaled.mm) : null;
+      const bins = anyCuts ? fitBins(piece, scaled.mm) : null;
       const binClear = bins?.placed.map((b) => b.clear) || [];
       const shore = set.shoreMm > 0 ? core.shorePoints(heights, n) : null;
       if (shore) scaled.mm = core.markShore(scaled.mm, shore, set.shoreMm, set.shoreRidge);
@@ -1473,6 +1571,13 @@ async function buildModel() {
         scaled.mm = sunk.mm;
         trackMask = sunk.mask;
       }
+      // the sunk marks cut now, the raised ones and every number stood on the ground last
+      const marks = set.marks.length ? fitPieceMarks(set, piece, bins, binClear, { n, cut, split }) : null;
+      if (marks) {
+        const sunk = core.carveMarks(scaled.mm, marks.fit.placed, marks.levels, n, set.widthMm);
+        scaled.mm = sunk.mm;
+        marks.mask = sunk.mask;
+      }
       // the bins first, closing the ground round them, then the buildings clear of them
       const binTris = bins?.placed.length ? core.binTriangles(scaled.mm, n, set.widthMm, bins.cells, bins.placed) : [];
       const binCount = binTris.length / 3;
@@ -1500,7 +1605,14 @@ async function buildModel() {
         for (const { track, line } of trackWays) km[track] += core.lineLength(line) / scaled.mmPerMetre / 1000;
         tracks = { km, triangles: trackTris.length / 3, mask: trackMask };
       }
-      const { lines, wrap } = core.labelLines(centre, set, split ? piece.name : null);
+      // written after the tracks, so the preview finds them at the very end
+      if (marks) {
+        const standing = [...marks.fit.placed, ...marks.holeNumbers];
+        const markTris = core.markTriangles(standing, [...marks.levels, ...marks.holeNumbers.map(() => 0)], scaled.mm, n, set.widthMm);
+        for (const p of markTris) extra.push(p);
+        marks.triangles = markTris.length / 3;
+      }
+      const { lines, wrap } = core.labelLines(centre, { ...set, keyLines: marks?.keyLines || [] }, split ? piece.name : null);
       const labelFor = (notch) => (lines.length ? core.bottomLabel(lines, scaled.mm, n, set.widthMm, outline, set.bearing, wrap, notch) : null);
       // With a notch, the label waits for the centre of mass, which the mesh builders find from the solid.
       let label = set.balance ? null : labelFor(null), balance = null;
@@ -1524,7 +1636,12 @@ async function buildModel() {
         placed: bins.placed.map(({ id, floorMm, groundMm, open: side }) => ({ id, floorMm, groundMm, open: side })),
         left: bins.left, triangles: binCount,
       };
-      return { name: piece.name, col: piece.col, row: piece.row, corners: piece.corners, stl, top, outline, scaled, set: pieceSet, buildings, roads, water, tracks, shore, label, balance, bins: binned };
+      const marked = marks && {
+        placed: marks.fit.placed.map((p) => ({ id: set.marks[p.index].id, numberWhy: p.numberWhy })),
+        left: marks.fit.left.map((l) => ({ id: set.marks[l.index].id, why: l.why })),
+        holeNumberWhy: marks.holeNumberWhy, keyed: marks.keyLines.length, triangles: marks.triangles, mask: marks.mask,
+      };
+      return { name: piece.name, col: piece.col, row: piece.row, corners: piece.corners, stl, top, outline, scaled, set: pieceSet, buildings, roads, water, tracks, shore, label, balance, bins: binned, marks: marked };
     });
     state.model = {
       set, centre, plan, pieces, zoom: z, pixel, seaZoom, seaPixel: seaZoom == null ? null : core.pixelMetres(centre.lat, seaZoom),
@@ -1534,11 +1651,13 @@ async function buildModel() {
       water: sumWater(pieces),
       tracks: sumTracks(pieces),
       bins: sumBins(pieces, set),
+      marks: sumMarks(pieces, set),
       binRaiseMm,
     };
     showPieceChoice();
     showModel();
     renderBins();
+    renderMarks();
     const sea = seaZoom != null && seaZoom < z ? `, the sea floor at ${Math.round(state.model.seaPixel)} m,` : '';
     const lifted = state.model.buildings?.liftM > core.LIFTED_M
       ? ` The elevation data here holds the buildings: the ground under them reads about ${core.formatHeight(state.model.buildings.liftM, state.units)} above the open ground nearby, so the land prints lumpy under them.`
@@ -1614,8 +1733,57 @@ function sumBins(pieces, set) {
   const each = new Map(binCuts(set).map((b) => [b.id, { why: 'outside' }]));
   for (const p of pieces) {
     if (!p.bins) continue;
-    for (const l of p.bins.left) each.set(l.id, { why: l.why, other: l.other, piece: p.name });
-    for (const b of p.bins.placed) each.set(b.id, { piece: p.name, floorMm: b.floorMm, open: b.open });
+    for (const l of p.bins.left) if (each.has(l.id)) each.set(l.id, { why: l.why, other: l.other, piece: p.name });
+    for (const b of p.bins.placed) if (each.has(b.id)) each.set(b.id, { piece: p.name, floorMm: b.floorMm, open: b.open });
+  }
+  return each;
+}
+
+/**
+ * The marks on one piece: fitMarks' placed and left, with each placed mark's
+ * level, the numbers beside the holes cut here (as fitMarks' placed, with no
+ * rings), and the key's lines for the marks printed on this piece.
+ */
+function fitPieceMarks(set, piece, bins, binClear, { n, cut, split }) {
+  const numbers = core.markNumbers(set.marks);
+  const where = { base: cut?.cells, cornerMm: cut ? 0 : set.cornerMm, corners: split ? piece.corners : null };
+  const fit = core.fitMarks(set.marks.map((mark, k) => ({ mark, at: piece.frame.toMm(mark.lon, mark.lat), number: numbers[k] })), n, set.widthMm, { ...where, avoid: binClear });
+  const levels = fit.placed.map((p) => set.marks[p.index].levelMm);
+  const keyed = fit.placed.filter((p) => p.number != null).map((p) => ({ number: p.number, name: set.marks[p.index].name }));
+  // a hole cut here gets its number beside it too, clear of every other bin, hole and mark
+  const holeNumbers = [], holeNumberWhy = new Map();
+  for (const b of bins?.placed || []) {
+    const k = set.marks.findIndex((m) => `m${m.id}` === b.id);
+    if (k < 0 || numbers[k] == null) continue;
+    const mark = set.marks[k], at = piece.frame.toMm(mark.lon, mark.lat);
+    const avoid = [...bins.placed.filter((o) => o !== b).map((o) => o.clear), ...fit.placed.map((p) => core.convexHull(p.rings[0]))];
+    const rects = core.numberBeside(numbers[k], at, (mark.sizeMm + set.binClearMm) / 2, n, set.widthMm, { ...where, avoid });
+    if (rects) holeNumbers.push({ rings: null, numberRects: rects });
+    else holeNumberWhy.set(mark.id, 'room');
+    keyed.push({ number: numbers[k], name: mark.name });
+  }
+  return { fit, levels, holeNumbers, holeNumberWhy, keyLines: core.keyLines(keyed) };
+}
+
+/**
+ * What came of each mark, by id: { piece, numberWhy } where it printed (a
+ * hole where it was cut, with open as a bin's), or { why } where it was left
+ * out ('outside' when no piece has it). Null without marks.
+ */
+function sumMarks(pieces, set) {
+  if (!set.marks.length) return null;
+  const each = new Map(set.marks.map((m) => [m.id, { why: 'outside' }]));
+  for (const p of pieces) {
+    for (const l of p.marks?.left || []) if (l.why !== 'outside') each.set(l.id, { why: l.why, piece: p.name });
+    for (const m of p.marks?.placed || []) each.set(m.id, { piece: p.name, numberWhy: m.numberWhy });
+    for (const l of p.bins?.left || []) {
+      if (String(l.id)[0] === 'm') each.set(Number(l.id.slice(1)), { why: l.why === 'overlap' ? 'bin' : l.why, piece: p.name });
+    }
+    for (const b of p.bins?.placed || []) {
+      if (String(b.id)[0] !== 'm') continue;
+      const id = Number(b.id.slice(1));
+      each.set(id, { piece: p.name, open: b.open, numberWhy: p.marks?.holeNumberWhy.get(id) });
+    }
   }
   return each;
 }
@@ -1853,7 +2021,7 @@ function renderTracks() {
   const printed = state.tracks.filter((t) => t.levelMm);
   const water = state.tracks.some((t) => t.rings), lines = state.tracks.some((t) => t.lines);
   $('print-tracks-hint').textContent = !state.tracks.length
-    ? "From a KML file: lines (a hike, a ride, a route drawn in Google Earth) printed on the ground, and polygons as water, to fill gaps in OpenStreetMap's, each raised or sunk by its own amount."
+    ? "From a KML file: lines (a hike, a ride, a route drawn in Google Earth) printed on the ground, and polygons as water, to fill gaps in OpenStreetMap's, each raised or sunk by its own amount. Its points come in as marks, on the Marks tab."
     : !printed.length ? 'Everything here is at 0, so the print has none of it. Left out, a track is dashed on the map, and water outlined faintly.'
     : ["Each one's level is in mm: positive raises, negative sinks, 0 leaves it out.",
       lines && `Each track is ${core.TRACK_WIDTH_MM} mm wide, at its level over or under the ground along it, smoothed so it reads as graded. A raised track is its own solid standing on the ground; a sunk one is a groove, which leaves the water it crosses alone.`,
@@ -1899,23 +2067,34 @@ $('print-track-fit').addEventListener('click', () => {
 $('print-track-file').addEventListener('change', async () => {
   const files = [...$('print-track-file').files];
   $('print-track-file').value = '';
-  const added = [], empty = [];
+  const added = [], marks = [], empty = [];
   for (const file of files) {
-    let found = [];
+    let found = [], points = [];
     try {
       const text = await file.text(), fallback = file.name.replace(/\.kml$/i, '');
       found = [...core.parseTrackKml(text, fallback).map(({ name, lines }) => ({ name, lines, levelMm: core.TRACK_LEVEL_MM })),
         ...core.parseWaterKml(text, `${fallback} water`).map(({ name, rings }) => ({ name, rings, levelMm: core.KML_WATER_LEVEL_MM }))];
+      // its points come in as marks, on the Marks tab
+      points = core.parseMarkKml(text, fallback);
     } catch { /* unreadable: counts as nothing in it */ }
-    if (!found.length) empty.push(file.name);
+    if (!found.length && !points.length) empty.push(file.name);
     for (const t of found) added.push({ id: nextTrack++, ...t });
+    for (const m of points) marks.push({ ...m, id: nextMark++ });
   }
   state.tracks.push(...added);
-  const none = empty.length ? ` No lines or polygons in ${empty.join(', ')}.` : '';
-  if (!added.length) { status('print', `Nothing imported.${none}`, true); return; }
+  state.marks.push(...marks);
+  const none = empty.length ? ` No points, lines or polygons in ${empty.join(', ')}.` : '';
+  if (!added.length && !marks.length) { status('print', `Nothing imported.${none}`, true); return; }
   const count = (k, one, many) => (k === 1 ? `1 ${one}` : `${k} ${many}`);
   const lineCount = added.filter((t) => t.lines).length, waterCount = added.length - lineCount;
-  status('print', `Imported ${added.length === 1 ? added[0].name : [lineCount && count(lineCount, 'track', 'tracks'), waterCount && count(waterCount, 'area of water', 'areas of water')].filter(Boolean).join(' and ')}.${none}`, Boolean(empty.length));
+  const what = added.length + marks.length === 1 ? (added[0] || marks[0]).name
+    : [lineCount && count(lineCount, 'track', 'tracks'), waterCount && count(waterCount, 'area of water', 'areas of water'), marks.length && count(marks.length, 'mark', 'marks')].filter(Boolean).join(', ');
+  status('print', `Imported ${what}.${none}`, Boolean(empty.length));
+  if (marks.length) {
+    saveMarks();
+    renderMarks();
+  }
+  // tracksChanged draws the map and builds the model, the marks with it
   tracksChanged();
 });
 renderTracks();
@@ -2148,6 +2327,139 @@ function binsChanged(rebuild = true) {
 }
 renderBins();
 
+// Marks: one card each, at a point, with its marker, size, level and label.
+let nextMark = state.marks.length;
+
+/** A name Reach gave a mark, which a place picked on its card replaces. */
+const givenMarkName = (name) => /^Mark( \d+)?$/.test(name);
+
+$('print-mark-add').addEventListener('click', () => {
+  const k = state.marks.length + 1;
+  state.marks.push({ ...core.newMark({ name: `Mark ${k}`, lat: state.print.lat, lon: state.print.lon }, $('print-mark-marker').value), id: nextMark++ });
+  marksChanged();
+});
+$('print-mark-marker').append(...Object.entries(core.MARKERS).map(([k, m]) => new Option(m.name, k)));
+// Import KML on this tab is the one on Features: it reads points as marks, lines as tracks and polygons as water.
+$('print-mark-import').addEventListener('click', () => $('print-track-file').click());
+
+const MARK_WHY = {
+  level: 'Its level is 0, so it is left out.',
+  outside: 'Its point is off the print, so it is left out.',
+  edge: 'Too near the edge of the print (or a seam between pieces), so it is left out.',
+  corner: 'In a rounded corner, so it is left out.',
+  bin: 'Over a bin, or another hole, so it is left out.',
+};
+
+/** What a card says of its mark: why it is left out, or what came of its number or its hole. */
+function markWhy(mark, results) {
+  const r = results?.get(mark.id);
+  if (!r) return '';
+  if (r.why) return MARK_WHY[r.why] || '';
+  return [r.open && 'The ground dips under its floor on the low side, so that side stands open.',
+    r.numberWhy && 'There is no room beside it for its number, so only the key underneath has it.'].filter(Boolean).join(' ');
+}
+
+function renderMarks() {
+  const ul = $('print-marks');
+  ul.innerHTML = '';
+  ul.hidden = !state.marks.length;
+  const results = state.model?.marks;
+  const numbers = core.markNumbers(state.marks);
+  state.marks.forEach((mark, k) => {
+    const li = document.createElement('li');
+    const hole = core.isHole(mark), round = hole || mark.marker === 'dot' || mark.marker === 'post' || mark.marker === 'ring';
+    const options = (o) => Object.entries(o).map(([key, v]) => `<option value="${key}">${escapeHtml(v.name ?? v)}</option>`).join('');
+    li.innerHTML = `<div class="head"><span class="swatch" style="background:${core.MARK_COLOR}"></span>
+        <input class="name" aria-label="Mark name" maxlength="40"><span class="number" hidden></span><button type="button" class="remove" aria-label="Remove this mark" title="Remove the mark">×</button></div>
+      <div class="grid">
+        <label><span>Marker</span><select data-k="marker">${options(core.MARKERS)}</select></label>
+        <label><span>${hole ? 'Diameter, mm' : 'Size, mm'}</span><input type="number" step="0.1" min="${core.MARK_SIZE_MIN_MM}" max="${core.MARK_SIZE_MAX_MM}" data-k="sizeMm"></label>
+        <label><span>${hole ? 'Depth, mm' : 'Level, mm'}</span><input class="level" type="number" step="0.1" min="${hole ? 0.5 : -core.LEVEL_MAX_MM}" max="${core.LEVEL_MAX_MM}" data-k="levelMm" title="${hole ? 'mm deep' : 'mm: positive raises, negative sinks, 0 leaves it out'}"></label>
+        <label data-k="turn"${round ? ' hidden' : ''}><span>Turn, °</span><input type="number" step="1" min="-180" max="180" data-k="turn"></label>
+        <label><span>Label</span><select data-k="label">${options(core.MARK_LABELS)}</select></label>
+      </div>
+      <div class="search place">
+        <input type="search" id="print-mark-search-${mark.id}" placeholder="Move to a place…" autocomplete="off" aria-label="Move ${escapeHtml(mark.name)} to a place">
+        <ul id="print-mark-results-${mark.id}" class="results" hidden></ul>
+      </div>
+      <p class="coords">${mark.lat.toFixed(5)}, ${mark.lon.toFixed(5)}</p>
+      <p class="why" hidden></p>`;
+    const name = li.querySelector('.name');
+    name.value = mark.name;
+    name.addEventListener('change', () => { mark.name = name.value.trim() || `Mark ${k + 1}`; marksChanged(mark.label === 'key'); });
+    const number = li.querySelector('.head .number');
+    number.hidden = numbers[k] == null;
+    number.textContent = numbers[k] == null ? '' : `No. ${numbers[k]}`;
+    li.querySelector('.head .remove').addEventListener('click', () => {
+      state.marks = state.marks.filter((m) => m !== mark);
+      marksChanged();
+    });
+    for (const sel of li.querySelectorAll('select')) {
+      sel.value = mark[sel.dataset.k];
+      sel.addEventListener('change', () => {
+        // a new marker starts at its own size and level, as a new mark would
+        if (sel.dataset.k === 'marker') Object.assign(mark, { marker: sel.value, sizeMm: core.MARKERS[sel.value].sizeMm, levelMm: core.MARKERS[sel.value].levelMm });
+        else mark[sel.dataset.k] = sel.value;
+        marksChanged();
+      });
+    }
+    const size = li.querySelector('input[data-k="sizeMm"]');
+    size.value = String(mark.sizeMm);
+    size.addEventListener('change', () => {
+      const mm = size.validity.badInput ? null : core.parseMarkSizeMm(size.value);
+      if (mm == null) { size.value = String(mark.sizeMm); return; }
+      mark.sizeMm = mm;
+      marksChanged();
+    });
+    const level = li.querySelector('input[data-k="levelMm"]');
+    if (hole) {
+      level.value = String(-mark.levelMm);
+      level.addEventListener('change', () => {
+        const mm = level.validity.badInput ? null : core.parseLevelMm(level.value);
+        if (!mm) { level.value = String(-mark.levelMm); return; }
+        mark.levelMm = -Math.max(0.5, Math.abs(mm));
+        marksChanged();
+      });
+    } else {
+      setLevel(level, mark.levelMm);
+      levelInput(level, () => { mark.levelMm = levelOf(level); marksChanged(); });
+    }
+    const turn = li.querySelector('input[data-k="turn"]');
+    turn.value = String(mark.turn || 0);
+    turn.addEventListener('change', () => {
+      const v = Number(turn.value);
+      if (turn.value.trim() === '' || !Number.isFinite(v) || v < -180 || v > 180) { turn.value = String(mark.turn || 0); return; }
+      mark.turn = v;
+      marksChanged();
+    });
+    const why = markWhy(mark, results);
+    const p = li.querySelector('.why');
+    p.textContent = why;
+    p.hidden = !why;
+    ul.append(li);
+    // a place picked here moves the mark there, and names it if it had only the name it was given
+    searchBox(`print-mark-search-${mark.id}`, `print-mark-results-${mark.id}`, (place) => {
+      Object.assign(mark, { lat: place.lat, lon: place.lon });
+      if (givenMarkName(mark.name)) mark.name = place.name.split(',')[0];
+      marksChanged();
+    });
+  });
+  const keyed = numbers.some((v) => v != null);
+  $('print-marks-hint').textContent = !state.marks.length
+    ? 'Add a mark at the middle of the print and drag its dot on the map, search a place on its card, or import a KML: its points come in as marks.'
+    : `Each mark stays at its own point on the ground, so moving the print leaves it where it is. A marker's size is its width across on the model; its level is mm over the highest ground under it, or under the lowest when negative. A hole is cut as a round bin, its diameter the thing's plus the bins' clearance (${binClearance()} mm). Drag a mark's dot on the map to move it.${keyed
+      ? ' A numbered mark gets its number raised beside it, and a line "1 NAME" in the label underneath.' : ''}`;
+}
+
+/** After a mark is added, changed or removed: kept, listed, drawn and the model rebuilt (unless only a name that prints nowhere changed). */
+function marksChanged(rebuild = true) {
+  saveMarks();
+  renderMarks();
+  drawPrintSquare(false);
+  if (rebuild) buildModel();
+}
+renderMarks();
+
 // Enlarged, the preview moves into the map's place (the whole screen on a phone),
 // and the settings stay beside it. Its ResizeObserver sizes the view to fit.
 const previewHome = $('print-preview').parentElement;
@@ -2276,7 +2588,8 @@ function pieceGeometry(m) {
   const land = new THREE.Color(0xc9b79c), sea = new THREE.Color(0x6f9bc7), built = new THREE.Color(0x9a9da3), groove = new THREE.Color(0x4a3f33), road = new THREE.Color(0x55595f), trail = new THREE.Color(core.TRACK_COLOUR);
   const n = m.set.cells, step = m.set.widthMm / (n - 1);
   const topVertices = m.top * 3;
-  const firstTrack = (count - (m.tracks?.triangles || 0)) * 3;
+  const firstMark = (count - (m.marks?.triangles || 0)) * 3;
+  const firstTrack = firstMark - (m.tracks?.triangles || 0) * 3;
   const firstRoad = firstTrack - (m.roads?.triangles || 0) * 3;
   const firstBuilt = firstRoad - (m.buildings?.triangles || 0) * 3;
   const firstBin = firstBuilt - (m.bins?.triangles || 0) * 3;
@@ -2285,12 +2598,15 @@ function pieceGeometry(m) {
   const onWater = (v) => m.water.mask[gridIndex(v)];
   const onRoad = (v) => m.roads.mask[gridIndex(v)];
   const onTrack = (v) => m.tracks.mask[gridIndex(v)];
+  const onMark = (v) => m.marks.mask[gridIndex(v)];
+  const marked = new THREE.Color(core.MARK_COLOR);
   // a label pocket: a triangle with no point above the pocket's depth, and one off the bed
   const depth = m.label?.depthMm;
   const inPocket = (t) => depth && [0, 1, 2].every((k) => pos[(t * 3 + k) * 3 + 2] <= depth + 1e-4) && [0, 1, 2].some((k) => pos[(t * 3 + k) * 3 + 2] > 1e-4);
   for (let v = 0; v < count * 3; v++) {
-    const c = v >= firstTrack ? trail : v >= firstRoad ? road : v >= firstBuilt ? built : v >= firstBin ? binned
+    const c = v >= firstMark ? marked : v >= firstTrack ? trail : v >= firstRoad ? road : v >= firstBuilt ? built : v >= firstBin ? binned
       : (m.shore && v < topVertices && onShore(v)) || (v >= topVertices && inPocket(Math.floor(v / 3))) ? groove
+      : m.marks?.mask && v < topVertices && onMark(v) ? marked
       : m.tracks?.mask && v < topVertices && onTrack(v) ? trail
       : m.roads?.mask && v < topVertices && onRoad(v) ? road
       : (m.scaled.seaMm != null && v < topVertices && pos[v * 3 + 2] < m.scaled.seaMm - 1e-3) || (m.water && v < topVertices && onWater(v)) ? sea : land;
@@ -2334,6 +2650,7 @@ function renderPrintTable() {
     ...(m.water ? [[m.water.readAt ? 'Lakes and rivers' : 'Water', waterText(m)]] : []),
     ...(m.tracks ? [['Tracks', tracksText(m)]] : []),
     ...(m.bins ? [['Bins', binsText(m)]] : []),
+    ...(m.marks ? [['Marks', marksText(m)]] : []),
     ['STL', `${split ? `${pieces.length} files in one ZIP, ` : ''}${stlMb.toFixed(1)} MB, ${triangles.toLocaleString('en-US')} triangles`],
   ];
   $('print-table').innerHTML = `<tbody>${rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('')}</tbody>`;
@@ -2430,6 +2747,11 @@ function binsText({ bins, binRaiseMm }) {
   const cut = [...bins.values()].filter((b) => b.why == null).length, left = bins.size - cut;
   const raise = binRaiseMm ? `; the base is ${binRaiseMm.toFixed(1)} mm thicker, so ${core.BIN_FLOOR_MM} mm stays under the deepest floor` : '';
   return `${cut} cut${left ? `, ${left} left out (see the Bins tab)` : ''}${raise}`;
+}
+
+function marksText({ marks }) {
+  const printed = [...marks.values()].filter((r) => r.why == null).length, left = marks.size - printed;
+  return `${printed} printed${left ? `, ${left} left out (see the Marks tab)` : ''}`;
 }
 
 function tracksText({ tracks: t, set }) {
@@ -2631,6 +2953,10 @@ $('print-file').addEventListener('change', async () => {
   state.bins = set.bins.map((b) => ({ ...b, id: nextBin++ }));
   saveBins();
   renderBins();
+  // and its marks those made here
+  state.marks = set.marks.map((m) => ({ ...m, id: nextMark++ }));
+  saveMarks();
+  renderMarks();
   setPrintCentre(centre);
   status('print', `Opened ${file.name}. Building the same model.`);
 });

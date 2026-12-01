@@ -26,7 +26,7 @@ when the sun reaches it. Four tools on one map:
   which grows with the square root of how flat it is (Mt Washington's 20 km
   ×1.5, Boston's ×6, at most ×20), with a button to use it. The default is the 20 km around Mt Washington:
   120 × 120 × 17.6 mm at ×1.5. **Download KML** saves the outline for Google
-  Earth along with every setting (centre, size, width, detail, stretch, base, sea floor, shoreline, label and its text, corners, shape, turn, each track printed, as its own line with its level, each area of water, as its own polygons with its level, and each bin, as a pin at its centre with its ring or grid)
+  Earth along with every setting (centre, size, width, detail, stretch, base, sea floor, shoreline, label and its text, corners, shape, turn, each track printed, as its own line with its level, each area of water, as its own polygons with its level, each bin, as a pin at its centre with its ring or grid, and each mark, as a point of its own with its marker, size, level and label)
   and what came of them (tile zoom, metres per pixel, lowest and highest point,
   model height, scale, triangle count, STL file name). A KML from before the per-class levels opens with its roads raised as they were and its water all sunk its one depth. **Open KML** reads one
   back and builds the same STL again. **Download map image** saves the map
@@ -49,6 +49,24 @@ when the sun reaches it. Four tools on one map:
   tracks and buildings keep 1 mm clear of a bin. A bin too near the edge, in a
   rounded corner, over another or across a seam between pieces is left out,
   and its card says why.
+- **Marks**, on the Print tab's fourth settings tab: places marked on the
+  print, each at its own GPS point, so moving the print leaves a mark where it
+  is on the ground. Add mark puts one at the middle of the print, to drag by
+  its dot on the map; the Move to a place box on its card puts it at a place
+  searched for; and Import KML (on this tab or Features) reads a file's points
+  as marks, beside its lines and polygons. A mark's marker is a dot, ring,
+  cross, star, triangle or post, sized in mm across and raised or sunk by a
+  level typed in mm (positive raised over the highest ground under it, flat
+  topped; negative a flat-floored pocket under the lowest, keeping 0.6 mm
+  under it; 0 leaves it out), or a hole for a pin, a magnet or a 5 mm LED,
+  cut as a round bin is, its diameter the thing's plus the bins' clearance. A
+  star, cross or triangle can be turned; all of them turn with the print. Its
+  label is None or Numbered: a numbered mark is counted in card order, gets
+  its number raised 0.6 mm beside it (0.5 mm a font pixel, about 2.5 by 3.5 mm
+  a digit) and a line "1 NAME" in the label underneath, which on a set of
+  pieces lists the marks on that piece. A mark off the print, too near its
+  edge or a seam, in a rounded corner, or over a bin is left out, and its card
+  says why. Raised marks are teal in the preview, and the KML keeps each one.
 
 - **Sun**: the map colored by daylight on one date, to explore time zones and
   the sun: sunrise or sunset on the local clock, day or night length, the sun's
@@ -190,8 +208,8 @@ ES modules, which is why it needs the little server rather than file://.
   and kept apart from the main ones, so asking for them never reads the main
   roads again.
 - **Tracks.** Every LineString and `gx:Track` (a GPS log's) in a KML
-  placemark is one track, named as the placemark is; points, polygons and the
-  file's heights are ignored. A track is 1.2 mm wide on the model at any scale,
+  placemark is one track, named as the placemark is; points come in as marks,
+  polygons as water, and the file's heights are ignored. A track is 1.2 mm wide on the model at any scale,
   and printed as a road is: raised, its own solid on the ground along it
   smoothed over 1.5 mm; sunk, a groove that leaves lakes and rivers' areas
   alone and keeps 0.6 mm of model under it.

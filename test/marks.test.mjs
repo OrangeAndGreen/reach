@@ -118,6 +118,27 @@ test('fitMarks leaves out a mark at 0, off the piece, on the edge, in a corner o
   ]);
 });
 
+test('a mark outside a shaped print is off it, and one inside it prints', () => {
+  const n = 101, w = 50;
+  const outline = core.shapeOutline('circle', w);
+  const { cells } = core.shapeCells(outline.ring, n, w);
+  const fit = core.fitMarks([{ mark: mark(), at: [3, 3] }, { mark: mark(), at: [25, 25] }, { mark: mark({ sizeMm: 4 }), at: [25, 48] }], n, w, { base: cells });
+  assert.deepEqual(fit.placed.map((p) => p.index), [1]);
+  assert.deepEqual(fit.left, [{ index: 0, why: 'outside' }, { index: 2, why: 'edge' }]);
+});
+
+test('a number beside a hole keeps clear of what it is told to avoid, or has no room', () => {
+  const n = 101, w = 50;
+  const right = core.numberBeside(5, [25, 25], 3, n, w);
+  assert.ok(Math.min(...right.flat().map((p) => p[0])) >= 25 + 3 + core.MARK_NUMBER_GAP_MM - 1e-9);
+  // something just to the right sends it to the left
+  const block = [[29, 20], [34, 20], [34, 30], [29, 30]];
+  const left = core.numberBeside(5, [25, 25], 3, n, w, { avoid: [block] });
+  assert.ok(Math.max(...left.flat().map((p) => p[0])) <= 25 - 3 - core.MARK_NUMBER_GAP_MM + 1e-9);
+  const boxed = [[10, 10], [40, 10], [40, 40], [10, 40]];
+  assert.equal(core.numberBeside(5, [25, 25], 3, n, w, { avoid: [boxed] }), null);
+});
+
 test('a numbered mark gets its number to the right, or to the left when the right is off the print', () => {
   const n = 101, w = 50;
   const fit = core.fitMarks([{ mark: mark(), at: [25, 25], number: 3 }, { mark: mark(), at: [46, 25], number: 4 }], n, w);

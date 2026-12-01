@@ -2675,9 +2675,9 @@ export const MARKERS = {
   led: { name: 'Hole for a 5 mm LED', sizeMm: 5, levelMm: -5, hole: true },
 };
 /** What a mark says in the label underneath: nothing, or its number beside it and "1 NAME" in the key. */
-export const MARK_LABELS = { none: 'None', key: 'Numbered key' };
+export const MARK_LABELS = { none: 'None', key: 'Numbered' };
 /** A mark's color on the map and in the preview. */
-export const MARK_COLOR = '#c27a00';
+export const MARK_COLOR = '#0e8a7d';
 /** The narrowest stroke of a ring or a cross (mm): two lines of a 0.4 mm nozzle. */
 export const MARK_STROKE_MM = 0.8;
 /** The smallest and largest a mark can be across (mm on the model). */
@@ -2767,26 +2767,45 @@ export function markNumber(text, at, pxMm = MARK_NUMBER_PX_MM) {
 }
 
 /**
+ * Where a mark's number goes: beside a marker radiusMm across from its middle
+ * at at, to the right, the left, above or below, whichever box fits the print
+ * first (ringFit, with base, cornerMm and corners) and keeps clear of avoid
+ * (convex rings). Returns the number's rectangles (markNumber's), or null
+ * when none fits.
+ */
+export function numberBeside(number, at, radiusMm, n, widthMm, { base = null, cornerMm = 0, corners = null, avoid = [] } = {}) {
+  const size = markNumber(number, [0, 0]);
+  const r = radiusMm + MARK_NUMBER_GAP_MM;
+  const spots = [[r + size.w / 2, 0], [-r - size.w / 2, 0], [0, r + size.h / 2], [0, -r - size.h / 2]];
+  const spot = spots.map(([u, v]) => [at[0] + u, at[1] + v]).find(([x, y]) => {
+    const box = [[x - size.w / 2, y - size.h / 2], [x + size.w / 2, y - size.h / 2], [x + size.w / 2, y + size.h / 2], [x - size.w / 2, y + size.h / 2]];
+    return !ringFit(box, n, widthMm, { base, cornerMm, corners }).why && avoid.every((ring) => convexApart(box, ring));
+  });
+  return spot ? markNumber(number, spot).rects : null;
+}
+
+/**
  * Which marks fit on a piece, and where. marks are { mark, at, number } with
  * at the mark's point in the piece's model mm (its frame's toMm) and number
  * its number in the key, or null. Holes are left to the bins and skipped
  * here. A mark is left out when its level is 0 ('level'), its point is off
- * the piece ('outside'), its outline is too near the edge or a seam ('edge')
- * or in a rounded corner ('corner') as ringFit says, or it meets one of
- * avoid, convex rings it keeps clear of (the bins', 'bin'). A number goes
- * beside its marker, to the right, the left, above or below, whichever fits
- * first; when none does, numberWhy is 'room'. n, widthMm, base, cornerMm and
- * corners are as binCells takes them. Returns { placed, left }: placed
- * { index, rings, number, numberRects }, left { index, why }.
+ * the piece or outside its shape ('outside'), its outline is too near the
+ * edge or a seam ('edge') or in a rounded corner ('corner') as ringFit says,
+ * or it meets one of avoid, convex rings it keeps clear of (the bins',
+ * 'bin'). Its number goes beside it (numberBeside); when there is no room,
+ * numberWhy is 'room'. n, widthMm, base, cornerMm and corners are as
+ * binCells takes them. Returns { placed, left }: placed { index, rings,
+ * number, numberRects }, left { index, why }.
  */
 export function fitMarks(marks, n, widthMm, { base = null, cornerMm = 0, corners = null, avoid = [] } = {}) {
-  const step = widthMm / (n - 1);
+  const step = widthMm / (n - 1), m = n - 1;
   const placed = [], left = [];
-  const fits = (ring) => !ringFit(ring, n, widthMm, { base, cornerMm, corners }).why;
   marks.forEach(({ mark, at, number = null }, index) => {
     if (isHole(mark)) return;
     if (!mark.levelMm) { left.push({ index, why: 'level' }); return; }
-    if (at[0] < 0 || at[1] < 0 || at[0] > widthMm || at[1] > widthMm) { left.push({ index, why: 'outside' }); return; }
+    const off = at[0] < 0 || at[1] < 0 || at[0] > widthMm || at[1] > widthMm;
+    const cell = Math.min(m - 1, Math.floor(m - at[1] / step)) * m + Math.min(m - 1, Math.floor(at[0] / step));
+    if (off || (base && !base[cell])) { left.push({ index, why: 'outside' }); return; }
     const rings = markRings(mark, at, Math.min(0.5, step));
     const { why } = ringFit(rings[0], n, widthMm, { base, cornerMm, corners });
     if (why) { left.push({ index, why }); return; }
@@ -2794,15 +2813,8 @@ export function fitMarks(marks, n, widthMm, { base = null, cornerMm = 0, corners
     if (avoid.some((ring) => !convexApart(hull, ring))) { left.push({ index, why: 'bin' }); return; }
     const out = { index, rings, number, numberRects: null };
     if (number != null) {
-      const size = markNumber(number, [0, 0]);
-      const r = mark.sizeMm / 2 + MARK_NUMBER_GAP_MM;
-      const spots = [[r + size.w / 2, 0], [-r - size.w / 2, 0], [0, r + size.h / 2], [0, -r - size.h / 2]];
-      const spot = spots.map(([u, v]) => [at[0] + u, at[1] + v]).find(([x, y]) => {
-        const box = [[x - size.w / 2, y - size.h / 2], [x + size.w / 2, y - size.h / 2], [x + size.w / 2, y + size.h / 2], [x - size.w / 2, y + size.h / 2]];
-        return fits(box) && avoid.every((ring) => convexApart(box, ring));
-      });
-      if (spot) out.numberRects = markNumber(number, spot).rects;
-      else out.numberWhy = 'room';
+      out.numberRects = numberBeside(number, at, mark.sizeMm / 2, n, widthMm, { base, cornerMm, corners, avoid });
+      if (!out.numberRects) out.numberWhy = 'room';
     }
     placed.push(out);
   });
