@@ -819,7 +819,9 @@ function printSettings() {
     ...shoreSetting(levelOf($('print-shore'))),
     label: ['on', 'both'].includes($('print-label').value),
     labelText: ['text', 'both'].includes($('print-label').value) ? $('print-text').value : '',
-    balance: $('print-balance').value === 'on',
+    // a stamp is pressed, not balanced on a pencil, so Invert leaves the notch out
+    balance: $('print-balance').value === 'on' && $('print-invert').value !== 'on',
+    invert: $('print-invert').value === 'on',
     infillPercent: Number($('print-infill').value),
     cornerMm: Number($('print-corner').value),
     shape: $('print-shape').value,
@@ -1510,7 +1512,8 @@ async function buildModel() {
     };
     // The base grows, the same on every piece, until the deepest floor has enough under it.
     let binRaiseMm = 0;
-    const anyCuts = set.bins.length > 0 || set.marks.some(core.isHole);
+    // A stamp cuts no bins or holes: a hole in its face would stand up in the snow as a block.
+    const anyCuts = !set.invert && (set.bins.length > 0 || set.marks.some(core.isHole));
     if (anyCuts) {
       for (const { piece, heights } of read) {
         for (const b of fitBins(piece, core.printHeights(heights, { ...pieceSet, lowM }, cut?.used).mm).placed) {
@@ -1519,6 +1522,18 @@ async function buildModel() {
       }
     }
     const builtSet = binRaiseMm > 0 ? { ...pieceSet, baseMm: pieceSet.baseMm + binRaiseMm } : pieceSet;
+    // Invert: one ceiling for the whole set, over its highest ground and whatever stands raised on it (core's stamp section).
+    let ceilMm = null;
+    if (set.invert) {
+      let highMm = -Infinity, buildingMm = 0;
+      for (const { heights, placed } of read) {
+        const s = core.printHeights(heights, { ...builtSet, lowM }, cut?.used);
+        highMm = Math.max(highMm, s.toMm(s.highM));
+        for (const b of placed?.buildings || []) buildingMm = Math.max(buildingMm, s.toMm(b.groundM) + b.heightM * s.mmPerMetre * set.exaggeration - s.toMm(s.highM));
+      }
+      const numbered = core.markNumbers(set.marks).some((v) => v != null);
+      ceilMm = core.stampCeilMm({ highMm, baseMm: builtSet.baseMm, raiseMm: core.stampRaiseMm(set, { hasRoads: Boolean(roadReply), buildingMm, numbered }) });
+    }
     const pieces = read.map(({ piece, heights, placed, buildings }) => {
       const scaled = core.printHeights(heights, { ...builtSet, lowM }, cut?.used);
       const bins = anyCuts ? fitBins(piece, scaled.mm) : null;
@@ -1578,11 +1593,38 @@ async function buildModel() {
         scaled.mm = sunk.mm;
         marks.mask = sunk.mask;
       }
+      // Invert: everything sunk so far stands up on the stamp; what a print raises as solids is cut into it instead.
+      if (set.invert) {
+        scaled.mm = core.stampHeights(scaled.mm, ceilMm);
+        const or = (a, b) => (a ? a.map((v, k) => v | b[k]) : b);
+        if (placed) {
+          const standing = placed.buildings;
+          scaled.mm = core.carveBuildings(scaled.mm, standing, n, { ...pieceSet, ...scaled, ceilMm }).mm;
+          buildings.count = standing.length;
+        }
+        if (ways) {
+          const cutIn = core.carveRoads(scaled.mm, ways, n, { ...pieceSet, ...scaled, levels: core.raisedAsSunk(set.roadMm), widths: set.roadWidthMm, heights });
+          scaled.mm = cutIn.mm;
+          roadMask = or(roadMask, cutIn.mask);
+        }
+        if (trackWays) {
+          const cutIn = core.carveRoads(scaled.mm, trackWays.map((w) => ({ ...w, levelMm: w.levelMm > 0 ? -w.levelMm : 0 })), n, { ...pieceSet, ...scaled, heights });
+          scaled.mm = cutIn.mm;
+          trackMask = or(trackMask, cutIn.mask);
+        }
+        if (marks) {
+          const items = [...marks.fit.placed, ...marks.fit.placed.flatMap((p) => (p.numberRects || []).map((rect) => ({ rings: [rect] })))];
+          const levels = [...core.raisedAsSunk(marks.levels), ...items.slice(marks.fit.placed.length).map(() => -core.MARK_NUMBER_MM)];
+          const cutIn = core.carveMarks(scaled.mm, items, levels, n, set.widthMm);
+          scaled.mm = cutIn.mm;
+          marks.mask = or(marks.mask, cutIn.mask);
+        }
+      }
       // the bins first, closing the ground round them, then the buildings clear of them
       const binTris = bins?.placed.length ? core.binTriangles(scaled.mm, n, set.widthMm, bins.cells, bins.placed) : [];
       const binCount = binTris.length / 3;
       const extra = binTris;
-      if (placed) {
+      if (placed && !set.invert) {
         const standing = binClear.length ? core.buildingsClearOf(placed.buildings, binClear) : placed.buildings;
         for (const p of core.buildingTriangles(standing, scaled.mm, n, { ...pieceSet, ...scaled })) extra.push(p);
         buildings.count = standing.length;
@@ -1590,7 +1632,7 @@ async function buildModel() {
       }
       let roads = null;
       if (ways) {
-        const roadTris = core.roadTriangles(ways, scaled.mm, n, { ...pieceSet, ...scaled, levels: set.roadMm, widths: set.roadWidthMm, water: water?.sunk });
+        const roadTris = set.invert ? [] : core.roadTriangles(ways, scaled.mm, n, { ...pieceSet, ...scaled, levels: set.roadMm, widths: set.roadWidthMm, water: water?.sunk });
         for (const p of roadTris) extra.push(p);
         const km = {};
         for (const { cls, line } of ways) km[cls] = (km[cls] || 0) + core.lineLength(line) / scaled.mmPerMetre / 1000;
@@ -1599,7 +1641,7 @@ async function buildModel() {
       // written last, after the roads, so the preview finds them at the end
       let tracks = null;
       if (trackWays) {
-        const trackTris = core.roadTriangles(trackWays, scaled.mm, n, { ...pieceSet, ...scaled, water: water?.sunk });
+        const trackTris = set.invert ? [] : core.roadTriangles(trackWays, scaled.mm, n, { ...pieceSet, ...scaled, water: water?.sunk });
         for (const p of trackTris) extra.push(p);
         const km = set.tracks.map(() => 0);
         for (const { track, line } of trackWays) km[track] += core.lineLength(line) / scaled.mmPerMetre / 1000;
@@ -1608,12 +1650,12 @@ async function buildModel() {
       // written after the tracks, so the preview finds them at the very end
       if (marks) {
         const standing = [...marks.fit.placed, ...marks.holeNumbers];
-        const markTris = core.markTriangles(standing, [...marks.levels, ...marks.holeNumbers.map(() => 0)], scaled.mm, n, set.widthMm);
+        const markTris = set.invert ? [] : core.markTriangles(standing, [...marks.levels, ...marks.holeNumbers.map(() => 0)], scaled.mm, n, set.widthMm);
         for (const p of markTris) extra.push(p);
         marks.triangles = markTris.length / 3;
       }
       const { lines, wrap } = core.labelLines(centre, { ...set, keyLines: marks?.keyLines || [] }, split ? piece.name : null);
-      const labelFor = (notch) => (lines.length ? core.bottomLabel(lines, scaled.mm, n, set.widthMm, outline, set.bearing, wrap, notch) : null);
+      const labelFor = (notch) => (lines.length ? core.bottomLabel(lines, scaled.mm, n, set.widthMm, outline, set.bearing, wrap, notch, set.invert) : null);
       // With a notch, the label waits for the centre of mass, which the mesh builders find from the solid.
       let label = set.balance ? null : labelFor(null), balance = null;
       const under = !set.balance ? (label?.why ? null : label) : (moments) => {
@@ -1632,6 +1674,8 @@ async function buildModel() {
       } else {
         stl = core.terrainStl(scaled.mm, n, set.widthMm, extra, under, set.cornerMm, split ? piece.corners : null, open);
       }
+      // Invert: turned left to right last, the label with it, so pressed face down the impression reads the right way round.
+      if (set.invert) stl = core.mirrorStl(stl, set.widthMm);
       const binned = bins && {
         placed: bins.placed.map(({ id, floorMm, groundMm, open: side }) => ({ id, floorMm, groundMm, open: side })),
         left: bins.left, triangles: binCount,
@@ -1641,7 +1685,7 @@ async function buildModel() {
         left: marks.fit.left.map((l) => ({ id: set.marks[l.index].id, why: l.why })),
         holeNumberWhy: marks.holeNumberWhy, keyed: marks.keyLines.length, triangles: marks.triangles, mask: marks.mask,
       };
-      return { name: piece.name, col: piece.col, row: piece.row, corners: piece.corners, stl, top, outline, scaled, set: pieceSet, buildings, roads, water, tracks, shore, label, balance, bins: binned, marks: marked };
+      return { name: piece.name, col: piece.col, row: piece.row, corners: piece.corners, stl, top, outline, scaled, set: pieceSet, ceilMm, buildings, roads, water, tracks, shore, label, balance, bins: binned, marks: marked };
     });
     state.model = {
       set, centre, plan, pieces, zoom: z, pixel, seaZoom, seaPixel: seaZoom == null ? null : core.pixelMetres(centre.lat, seaZoom),
@@ -1880,6 +1924,25 @@ for (const v of core.INFILL_STOPS) $('print-infill').append(new Option(`${v}%`, 
 $('print-infill').value = String(core.INFILL_PERCENT);
 $('print-balance').addEventListener('change', () => { showBalanceControls(); buildModel(); });
 $('print-infill').addEventListener('change', buildModel);
+/** What Invert made: how the stamp is cut and pressed, and what it left out. */
+function stampText(m) {
+  const { set } = m;
+  const thin = Math.min(...m.pieces.map((p) => Math.min(...p.scaled.mm)));
+  const out = [set.bins.length && 'bins', set.marks.some(core.isHole) && 'hole marks'].filter(Boolean);
+  return `Heights inverted and mirrored left to right, so pressed face down into snow or sand it leaves the ground the right way round, the print's top still at the top; `
+    + `${thin.toFixed(1)} mm at its thinnest, under the highest ground. The flat back is the side to hold or glue a handle to${m.pieces[0].label ? ', and the label reads from it' : ''}. `
+    + `Raised roads, tracks, marks, numbers and buildings are cut in as grooves and pits, so they stand up in the impression.`
+    + (out.length ? ` A stamp leaves out ${out.join(' and ')}.` : '')
+    + (m.roads && set.waterMm && Object.values(set.waterMm).some((v) => v < 0) ? ' Bridges are a plain groove over the water, not an open span.' : '');
+}
+
+function showInvertControls() {
+  const on = $('print-invert').value === 'on';
+  $('print-invert-hint').hidden = !on;
+  $('print-balance').disabled = on;
+}
+$('print-invert').addEventListener('change', () => { showInvertControls(); buildModel(); });
+
 function showBalanceControls() {
   const on = $('print-balance').value === 'on';
   $('print-infill-field').hidden = !on;
@@ -2546,13 +2609,16 @@ function previewGeometry(m) {
   }
   const { cols, rows, widthMm: w, cells: n } = m.set;
   const lite = Math.min(n, Math.floor(PREVIEW_POINTS / Math.max(cols, rows)));
+  const asPrinted = (stl) => (m.set.invert ? core.mirrorStl(stl, w) : stl);
   const step = w + PREVIEW_GAP_MM;
   const parts = m.pieces.map((p) => {
     const q = lite >= n ? p : {
       ...p, top: 2 * (lite - 1) ** 2, set: { ...p.set, cells: lite }, shore: null, water: null, label: null, buildings: null, roads: null,
-      stl: core.terrainStl(core.resampleGrid(p.scaled.mm, n, lite), lite, w, [], null, p.set.cornerMm, p.corners),
+      stl: asPrinted(core.terrainStl(core.resampleGrid(p.scaled.mm, n, lite), lite, w, [], null, p.set.cornerMm, p.corners)),
     };
-    return { ...pieceGeometry(q), x: p.col * step, y: (rows - 1 - p.row) * step };
+    // a stamp set lies face up mirrored, so its first column is on the right
+    const col = m.set.invert ? cols - 1 - p.col : p.col;
+    return { ...pieceGeometry(q), x: col * step, y: (rows - 1 - p.row) * step };
   });
   const size = parts.reduce((s, p) => s + p.pos.length, 0);
   const pos = new Float32Array(size), nrm = new Float32Array(size), colours = new Float32Array(size);
@@ -2593,7 +2659,12 @@ function pieceGeometry(m) {
   const firstRoad = firstTrack - (m.roads?.triangles || 0) * 3;
   const firstBuilt = firstRoad - (m.buildings?.triangles || 0) * 3;
   const firstBin = firstBuilt - (m.bins?.triangles || 0) * 3;
-  const gridIndex = (v) => (n - 1 - Math.round(pos[v * 3 + 1] / step)) * n + Math.round(pos[v * 3] / step);
+  // a stamp's STL is mirrored left to right, its grid and masks not
+  const gridX = (v) => (m.set.invert ? m.set.widthMm - pos[v * 3] : pos[v * 3]);
+  const gridIndex = (v) => (n - 1 - Math.round(pos[v * 3 + 1] / step)) * n + Math.round(gridX(v) / step);
+  // under the sea: below sea level on a print, above its inverse on a stamp
+  const seaMm = m.scaled.seaMm;
+  const underSea = (z) => seaMm != null && (m.set.invert ? z > m.ceilMm - seaMm + 1e-3 : z < seaMm - 1e-3);
   const onShore = (v) => m.shore[gridIndex(v)];
   const onWater = (v) => m.water.mask[gridIndex(v)];
   const onRoad = (v) => m.roads.mask[gridIndex(v)];
@@ -2609,7 +2680,7 @@ function pieceGeometry(m) {
       : m.marks?.mask && v < topVertices && onMark(v) ? marked
       : m.tracks?.mask && v < topVertices && onTrack(v) ? trail
       : m.roads?.mask && v < topVertices && onRoad(v) ? road
-      : (m.scaled.seaMm != null && v < topVertices && pos[v * 3 + 2] < m.scaled.seaMm - 1e-3) || (m.water && v < topVertices && onWater(v)) ? sea : land;
+      : (v < topVertices && underSea(pos[v * 3 + 2])) || (m.water && v < topVertices && onWater(v)) ? sea : land;
     colours[v * 3] = c.r; colours[v * 3 + 1] = c.g; colours[v * 3 + 2] = c.b;
   }
   return { pos, nrm, colours };
@@ -2620,7 +2691,8 @@ function renderPrintTable() {
   if (!m) { $('print-table').innerHTML = ''; return; }
   const { set, pieces } = m;
   const split = pieces.length > 1, first = pieces[0], scaled = first.scaled;
-  const tallMm = set.baseMm + (m.binRaiseMm || 0) + m.reliefMm;
+  // a stamp is thickest under the lowest ground
+  const tallMm = set.invert ? Math.max(...pieces.map((p) => Math.max(...p.scaled.mm))) : set.baseMm + (m.binRaiseMm || 0) + m.reliefMm;
   const acrossMm = set.widthMm * set.cols, downMm = set.widthMm * set.rows;
   const scale = Math.round((set.sideKm * 1e6) / acrossMm);
   const side = (km) => core.formatSide(km, state.units);
@@ -2644,6 +2716,7 @@ function renderPrintTable() {
     ...(set.seaFloorM > 0 ? [['Sea floor', seaFloorText(set, scaled)]] : []),
     ...(set.shoreMm > 0 ? [['Shoreline', shoreText(set, pieces.some((p) => p.shore.includes(1)))]] : []),
     ...(first.label ? [['Label underneath', `${split ? `On ${first.name}: ` : ''}${labelText(first.label)}`]] : []),
+    ...(set.invert ? [['Stamp', stampText(m)]] : []),
     ...(first.balance ? [['Balance notch', `${split ? `On ${first.name}: ` : ''}${balanceText(first.balance, set, first.outline)}`]] : []),
     ...(m.buildings ? [['Buildings', buildingsText(m)]] : []),
     ...(m.roads ? [['Roads', roadsText(m)]] : []),
@@ -2738,7 +2811,7 @@ function waterText(m) {
   const osm = !m.water.readAt ? [] : parts.length ? [parts.join('; ')] : ['None of the kinds printed in OpenStreetMap here, or none big enough to show'];
   const own = m.set.waters.map((w, k) => `${escapeHtml(w.name)}: ${ownKm2[k] < 1e-9 ? 'not on the print, or too small to show'
     : `${area(ownKm2[k])} ${levelText(w.levelMm).toLowerCase()}`}`);
-  const raised = (m.roads && Object.values(m.set.roadMm).some((v) => v > 0)) || m.set.tracks.some((t) => t.levelMm > 0);
+  const raised = !m.set.invert && ((m.roads && Object.values(m.set.roadMm).some((v) => v > 0)) || m.set.tracks.some((t) => t.levelMm > 0));
   const bridges = raised && m.set.waters.concat(Object.values(level)).some((w) => (w.levelMm ?? w) < 0) ? [`raised roads and tracks cross sunk water on a deck ${core.BRIDGE_DECK_MM} mm thick, open underneath, on piers at most ${core.BRIDGE_SPAN_MM} mm apart`] : [];
   return [...osm, ...own, ...bridges].join('; ');
 }
@@ -2922,6 +2995,8 @@ $('print-file').addEventListener('change', async () => {
   $('print-label').value = set.labelText.trim() ? (set.label ? 'both' : 'text') : set.label ? 'on' : 'none';
   showLabelControls();
   $('print-balance').value = set.balance ? 'on' : 'none';
+  $('print-invert').value = set.invert ? 'on' : 'none';
+  showInvertControls();
   choose('print-infill', set.infillPercent, `${set.infillPercent}%`);
   showBalanceControls();
   choose('print-corner', set.cornerMm, set.cornerMm ? `Rounded ${set.cornerMm} mm` : 'Square');

@@ -435,6 +435,16 @@
           </div>
         </div>
         <p id="print-balance-hint" class="hint" hidden>A cone cut up into the underside, its walls 30° from upright, so it prints without support and a pencil point reaches its tip. It goes up past the centre of mass where the model is thick enough, so the print hangs from the point and settles level; where it can't, it balances only with a steady hand. The walls and skins weigh more than the infill, so the centre of mass moves with the infill: set the slicer's. Any label moves aside to clear it.</p>
+        <div class="row">
+          <div class="field">
+            <label for="print-invert">Invert</label>
+            <select id="print-invert">
+              <option value="none" selected>No, a print</option>
+              <option value="on">Yes, a stamp for snow or sand</option>
+            </select>
+          </div>
+        </div>
+        <p id="print-invert-hint" class="hint" hidden>The terrain upside down and mirrored left to right, so pressed face down into snow or sand it leaves the real mountains the right way round. It prints face up on its flat back, the side to hold or glue a handle to; any label reads from there. Raised roads, tracks, marks and buildings become grooves and pits, so they stand up in the impression. No bins, hole marks or balance notch.</p>
       </div>
       <div id="print-bins-panel" class="subpane" role="tabpanel" aria-labelledby="print-tab-bins" hidden>
         <p class="hint">Holes cut down into the top to stand things in, such as SD cards or batteries, so each stands part way out, easy to grab. Each has a flat floor, its depth measured down from the lowest, average or highest ground under it.</p>

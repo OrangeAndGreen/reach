@@ -1023,6 +1023,7 @@ export function printKml({ centre, set, model = null, stlFile = '', made = new D
     ['bottomText', 'Own text cut into the underside, a line a line', set.labelText ?? ''],
     ['balanceNotch', 'Notch under the centre of mass to balance it on (1 yes, 0 no)', set.balance ? 1 : 0],
     ['infillPercent', 'Infill the centre of mass is found for (%)', set.infillPercent ?? INFILL_PERCENT],
+    ['stampInvert', 'Invert as a stamp to press into snow or sand: heights upside down and mirrored (1 yes, 0 no)', set.invert ? 1 : 0],
     ['cornerMm', 'Corner radius (mm, 0 for square)', set.cornerMm ?? 0],
     ['shape', 'Shape', set.shape ?? 'square'],
     ['aspect', 'Rectangle: long side over short side', set.aspect ?? 2],
@@ -1229,6 +1230,8 @@ export function parsePrintKml(text) {
       labelText: values.bottomText ?? '',
       // files from before the balance notch have none
       balance: values.balanceNotch === '1',
+      // files from before Invert are prints, not stamps
+      invert: values.stampInvert === '1',
       infillPercent: values.infillPercent == null ? INFILL_PERCENT : num('infillPercent', 1, 100),
       // files from before rounded corners are square
       cornerMm: values.cornerMm == null ? 0 : num('cornerMm', 0, 100),
@@ -1561,9 +1564,12 @@ export function labelInk(lines, north = null) {
  * middle, above, below or to one side of it, where it is largest. Returns { lines, pxMm,
  * depthMm, cellMm, ink, w, h, mid, midY }: the ink grid with a millimetre or
  * so of bare bed around it, cellMm to a cell, centred on mid, midY; or { why }
- * when the label can't be cut.
+ * when the label can't be cut. With stamp set (Invert), the label is cut for a
+ * mesh that mirrorTris turns over left to right afterwards: the ink is laid
+ * down unmirrored, its arrow leaning the other way, so after the mirror it
+ * reads from the back as a normal print's label does (see stampHeights).
  */
-export function bottomLabel(lines, zMm, n, widthMm, shape = null, north = null, wrap = 0, notch = null) {
+export function bottomLabel(lines, zMm, n, widthMm, shape = null, north = null, wrap = 0, notch = null, stamp = false) {
   const layouts = wrap == null ? [lines] : [lines, [...lines.slice(0, wrap), ...lines[wrap].split(' '), ...lines.slice(wrap + 1)]];
   const middle = shape ? shape.centre : [widthMm / 2, widthMm / 2];
   const padOf = (pxMm) => Math.ceil(2 / pxMm); // a millimetre or so of cells
@@ -1584,7 +1590,7 @@ export function bottomLabel(lines, zMm, n, widthMm, shape = null, north = null, 
   };
   let best = null;
   for (const l of layouts) {
-    const text = labelInk(l, north);
+    const text = stamp ? mirrorInk(labelInk(l, north == null ? null : -north)) : labelInk(l, north);
     let pxMm = Math.min(LABEL_MAX_PX, (widthMm * 0.85) / (text.w / 2), (widthMm * 0.6) / (text.h / 2)), spot;
     while (pxMm >= LABEL_MIN_PX && !(spot = place(text, pxMm))) pxMm *= 0.97;
     if (!best || pxMm > best.pxMm) best = { lines: l, text, pxMm, spot };
@@ -1608,6 +1614,11 @@ export function bottomLabel(lines, zMm, n, widthMm, shape = null, north = null, 
   const depthMm = Math.min(LABEL_DEPTH_MM, low - LABEL_ROOF_MM);
   if (depthMm < 0.3) return { why: `the model is only ${low.toFixed(1)} mm thick over it` };
   return { lines: best.lines, pxMm, depthMm, cellMm, ink, w, h, mid, midY };
+}
+
+/** An ink grid ({ ink, w, h }) flipped left to right. */
+export function mirrorInk({ ink, w, h }) {
+  return { ink: ink.map((row) => Uint8Array.from(row).reverse()), w, h };
 }
 
 /**
@@ -1910,6 +1921,100 @@ export function readStl(buf) {
     tris.push({ normal: [f(0), f(1), f(2)], v: [[f(3), f(4), f(5)], [f(6), f(7), f(8)], [f(9), f(10), f(11)]] });
   }
   return tris;
+}
+
+// ---------- stamp (Invert) ----------
+// A print pressed into snow or sand leaves its own negative: where the model
+// stands high it pushes deep, so the mountains come out as pits. And the
+// impression is the model's face seen from the other side, so east and west
+// swap. A stamp undoes both, and both are needed:
+//  - height inverted (stampHeights): the stamp's face is ceilMm minus the
+//    print's, so a peak is a pit in the stamp and stands up in the snow;
+//  - mirrored left to right (mirrorTris): turning the stamp over to press it
+//    swaps east and west, and the mirror puts them back.
+// Inverting alone reads mirror-imaged; mirroring alone leaves a negative.
+// Inverting the heights also turns the slab over in effect, so the stamp is
+// printed face up with its flat back on the bed: that back is the side to
+// hold or glue a handle on, and it keeps the label, which reads from the back
+// with the terrain under it the right way round (bottomLabel's stamp).
+// Turned over and pressed, the stamp's face at x is the print's at x, so the
+// impression is the print's top: raised roads and marks come out raised, sunk
+// ones sunk, numbers read the right way round.
+
+/**
+ * A print's millimetre grid inverted for a stamp: ceilMm - z at each point,
+ * so the highest ground (plus anything raised on it, in ceilMm) is the
+ * thinnest part of the stamp and the lowest the thickest. ceilMm comes from
+ * stampCeilMm, the same for every piece of a set so their faces meet.
+ */
+export function stampHeights(mm, ceilMm) {
+  return mm.map((z) => ceilMm - z);
+}
+
+/**
+ * The ceiling a stamp's face is measured down from: the highest point of the
+ * print (highMm, the whole set's), what stands raised over it (raiseMm, from
+ * stampRaiseMm) and a base of baseMm, so the thinnest part of the stamp,
+ * under the highest peak or raised road, is baseMm thick, as the lowest
+ * point of a print is.
+ */
+export function stampCeilMm({ highMm, raiseMm = 0, baseMm }) {
+  return highMm + Math.max(0, raiseMm) + baseMm;
+}
+
+/**
+ * The most anything raised stands over the ground on a print with set's
+ * settings (mm): raised road classes (when hasRoads), tracks, marks and their
+ * numbers, the shoreline ridge, and buildingMm, how far the tallest building
+ * stands over the highest ground. The stamp is cut that much deeper.
+ */
+export function stampRaiseMm(set, { hasRoads = false, buildingMm = 0, numbered = false } = {}) {
+  const ups = [0, buildingMm];
+  if (hasRoads) ups.push(...Object.values(set.roadMm || {}));
+  for (const t of set.tracks || []) ups.push(t.levelMm);
+  for (const m of set.marks || []) if (!MARKERS[m.marker]?.hole) ups.push(m.levelMm);
+  if (numbered) ups.push(MARK_NUMBER_MM);
+  if (set.shoreRidge) ups.push(set.shoreMm);
+  return Math.max(...ups.filter(Number.isFinite));
+}
+
+/**
+ * Levels with each raised one turned into a sink as deep and the rest left
+ * out, by key ({ class: mm }) or as a list: a raised road on a print is a
+ * groove of the same depth in its stamp, cut by carveRoads or carveMarks.
+ */
+export function raisedAsSunk(levels) {
+  const flip = (v) => (v > 0 ? -v : 0);
+  return Array.isArray(levels) ? levels.map(flip) : Object.fromEntries(Object.entries(levels).map(([k, v]) => [k, flip(v)]));
+}
+
+/**
+ * Buildings (placeBuildings') cut into an inverted grid as pits: each top,
+ * toMm(groundM) plus its height, comes out ceilMm minus it, a flat floor
+ * across its footprint. The grid points inside each footprint are cut, so a
+ * building narrower than a grid step may take none.
+ */
+export function carveBuildings(inv, buildings, n, { widthMm, toMm, mmPerMetre, exaggeration, ceilMm, minMm = 0.6 }) {
+  const items = buildings.map(({ rings, heightM, groundM }) => ({ rings, floorMm: ceilMm - (toMm(groundM) + heightM * mmPerMetre * exaggeration) }));
+  return carveRings(inv, items, n, widthMm, { minMm, edge: false });
+}
+
+/**
+ * Triangles mirrored left to right across a model widthMm wide (x to
+ * widthMm - x), each turned round so it still faces out.
+ */
+export function mirrorTris(tris, widthMm) {
+  const out = new Array(tris.length);
+  for (let t = 0; t < tris.length; t += 3) {
+    const [a, b, c] = [tris[t], tris[t + 1], tris[t + 2]].map((p) => [widthMm - p[0], p[1], p[2]]);
+    out[t] = a; out[t + 1] = c; out[t + 2] = b;
+  }
+  return out;
+}
+
+/** A binary STL mirrored left to right across a model widthMm wide, as mirrorTris does. */
+export function mirrorStl(buf, widthMm) {
+  return writeStl(mirrorTris(readStl(buf).flatMap((t) => t.v), widthMm));
 }
 
 // ---------- print shapes ----------
@@ -2873,23 +2978,34 @@ export function markTriangles(placed, levels, zMm, n, widthMm) {
  * carveRoads does.
  */
 export function carveMarks(mm, placed, levels, n, widthMm, minMm = 0.6) {
+  const items = [];
+  placed.forEach(({ rings }, k) => {
+    if (levels[k] < 0) items.push({ rings, floorMm: groundUnder(rings, mm, n, widthMm).low + levels[k] });
+  });
+  return carveRings(mm, items, n, widthMm, { minMm });
+}
+
+/**
+ * Outlines ({ rings, floorMm }) cut into an n x n grid to flat floors: the
+ * grid points inside each outer ring and out of its holes, and with edge set,
+ * those within half a grid step of any ring too. Returns { mm, mask }.
+ */
+function carveRings(mm, items, n, widthMm, { minMm = 0.6, edge = true } = {}) {
   const step = widthMm / (n - 1), m = n - 1;
   const bed = new Float64Array(n * n).fill(Infinity);
-  placed.forEach(({ rings }, k) => {
-    if (!(levels[k] < 0)) return;
-    const floor = groundUnder(rings, mm, n, widthMm).low + levels[k];
+  for (const { rings, floorMm: floor } of items) {
     const xs = rings[0].map((p) => p[0]), ys = rings[0].map((p) => p[1]);
     for (let j = Math.max(0, Math.floor(m - Math.max(...ys) / step) - 1); j <= Math.min(m, Math.ceil(m - Math.min(...ys) / step) + 1); j++) {
       for (let i = Math.max(0, Math.floor(Math.min(...xs) / step) - 1); i <= Math.min(m, Math.ceil(Math.max(...xs) / step) + 1); i++) {
         const p = [i * step, (m - j) * step];
         const inside = inRing(p, rings[0]) && !rings.slice(1).some((h) => inRing(p, h));
-        if (inside || Math.min(...rings.map((ring) => distanceToRing(p, ring))) <= step / 2 + 1e-9) {
+        if (inside || (edge && Math.min(...rings.map((ring) => distanceToRing(p, ring))) <= step / 2 + 1e-9)) {
           const q = j * n + i;
           bed[q] = Math.min(bed[q], floor);
         }
       }
     }
-  });
+  }
   return setLevels(mm, bed, n, { minMm });
 }
 
