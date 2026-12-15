@@ -2790,6 +2790,10 @@ $('print-road-test').addEventListener('click', () => {
   download('reach-road-width-test.stl', core.writeStl(core.roadLadder().solids.flat()), 'model/stl');
 });
 
+$('print-marks-test').addEventListener('click', () => {
+  download('reach-marks-test.stl', core.marksLadder({ pitchMm: Number($('print-pitch').value) }).stl, 'model/stl');
+});
+
 $('print-kml').addEventListener('click', () => {
   const m = state.model;
   if (!m) return;

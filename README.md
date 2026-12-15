@@ -67,6 +67,12 @@ when the sun reaches it. Four tools on one map:
   pieces lists the marks on that piece. A mark off the print, too near its
   edge or a seam, in a rounded corner, or over a bin is left out, and its card
   says why. Raised marks are teal in the preview, and the KML keeps each one.
+  The default sizes are guesses until printed: Download marks test gives a
+  flat plate with every marker but the holes raised at its usual level and
+  sunk 0.8 mm, at 2, 3, 4 and 6 mm across, in a grid headed RAISED and SUNK
+  and by size, with the numbers 0 to 10 at 0.5 mm a pixel, all built as a
+  print's marks are at the Detail chosen; `node scripts/marks-ladder.mjs
+  [file] [pitch mm]` writes the same STL to `output/`.
 
 - **Sun**: the map colored by daylight on one date, to explore time zones and
   the sun: sunrise or sunset on the local clock, day or night length, the sun's
