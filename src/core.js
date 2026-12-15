@@ -3830,6 +3830,92 @@ export function roadLadder({ classes = ROAD_CLASSES, lengthMm = 30, plateMm = 1 
   return { solids, rungs, sizeMm: [sizeX, sizeY, top] };
 }
 
+// ---------- marks test ----------
+
+/** The marker sizes a marks test prints (mm across), smallest first. */
+export const MARKS_LADDER_SIZES_MM = [2, 3, 4, 6];
+/** How deep a marks test sinks its sunk markers (mm): the raised markers' 0.8 mm, turned down. */
+export const MARKS_LADDER_SUNK_MM = -0.8;
+
+/**
+ * A test print that sets the smallest marker that prints clean and the
+ * default sizes, rather than guessing them: a flat square plate plateMm thick
+ * with every marker that isn't a hole (dot, ring, cross, star, triangle,
+ * post) in a row of its own, raised at its MARKERS level in the left four
+ * columns and sunk MARKS_LADDER_SUNK_MM in the right four, at each of sizesMm
+ * across. "RAISED" and "SUNK" head the two halves, each column's size heads
+ * it, the marker's name starts its row, and a last row "NUMBERS" holds the
+ * digits 0 to 9 and 10, as a numbered mark's are. Every word and digit is a
+ * mark's number, raised MARK_NUMBER_MM at MARK_NUMBER_PX_MM a font pixel.
+ *
+ * It is built as a print with marks is, on flat ground: fitMarks places the
+ * markers on a grid pitchMm apart (the Detail setting, 0.6 mm Standard by
+ * default), carveMarks cuts the sunk ones, markTriangles raises the rest and
+ * the text, and terrainStl closes it, its corners rounded cornerMm. So a sunk
+ * marker comes out as coarse as it would on a print at that detail.
+ *
+ * Returns { stl, extra, cells, texts, sizeMm, n, pitchMm }: stl the binary
+ * STL; extra the raised solids' triangles (closed solids, overlapping the
+ * plate); cells each marker's { marker, sizeMm, levelMm, at, rings }; texts
+ * each word's { text, at, rects }; sizeMm the print's [x, y, z]; n the grid
+ * points a side. Throws when the layout leaves a marker out (it never should).
+ */
+export function marksLadder({ sizesMm = MARKS_LADDER_SIZES_MM, sunkMm = MARKS_LADDER_SUNK_MM, pitchMm = 0.6, plateMm = 2, cornerMm = 5 } = {}) {
+  const markers = Object.keys(MARKERS).filter((k) => !MARKERS[k].hole);
+  const sizes = [...sizesMm].sort((a, b) => a - b);
+  const textSize = (t) => markNumber(t, [0, 0]);
+  const margin = cornerMm + 3, gap = 4, groupGap = 4;
+  const colMm = sizes[sizes.length - 1] + gap, rowMm = colMm; // a row as tall as a column is wide
+  const textRowMm = textSize('0').h + 2;
+  const names = [...markers.map((k) => MARKERS[k].name.toUpperCase()), 'NUMBERS'];
+  const nameMm = Math.max(...names.map((t) => textSize(t).w)) + gap;
+  const cols = 2 * sizes.length;
+  const gridW = nameMm + cols * colMm + groupGap;
+  const gridH = 2 * textRowMm + markers.length * rowMm + textRowMm + gap;
+  const widthMm = Math.ceil(Math.max(gridW, gridH) + 2 * margin);
+  const n = gridCells(widthMm, pitchMm);
+  // the grid's left and top edges, centered on the plate
+  const left = (widthMm - gridW) / 2, top = widthMm - (widthMm - gridH) / 2;
+  const colX = (c) => left + nameMm + (c + 0.5) * colMm + (c >= sizes.length ? groupGap : 0);
+  const half = (g) => (colX(g * sizes.length) + colX(g * sizes.length + sizes.length - 1)) / 2;
+  const texts = [];
+  const text = (t, at) => texts.push({ text: String(t), at, rects: markNumber(t, at).rects });
+  // the heads: RAISED and SUNK, then each column's size
+  let y = top - textRowMm / 2;
+  text('RAISED', [half(0), y]);
+  text('SUNK', [half(1), y]);
+  y -= textRowMm;
+  for (let c = 0; c < cols; c++) text(sizes[c % sizes.length], [colX(c), y]);
+  y -= textRowMm / 2;
+  const nameX = (t) => left + textSize(t).w / 2;
+  const cells = [];
+  markers.forEach((marker, r) => {
+    const cy = y - (r + 0.5) * rowMm;
+    text(names[r], [nameX(names[r]), cy]);
+    for (let c = 0; c < cols; c++) {
+      const sizeMm = sizes[c % sizes.length], levelMm = c < sizes.length ? MARKERS[marker].levelMm : sunkMm;
+      cells.push({ marker, sizeMm, levelMm, at: [colX(c), cy] });
+    }
+  });
+  // the numbers, as a numbered mark's: 0 to 9, and 10 for a number of two digits
+  const ny = y - markers.length * rowMm - gap / 2 - textRowMm / 2;
+  text('NUMBERS', [nameX('NUMBERS'), ny]);
+  const digits = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10'];
+  const x0 = left + nameMm + colMm / 2, x1 = colX(cols - 1);
+  digits.forEach((d, k) => text(d, [x0 + ((x1 - x0) * k) / (digits.length - 1), ny]));
+
+  const fit = fitMarks(cells.map(({ marker, sizeMm, levelMm, at }) => ({ mark: { marker, sizeMm, levelMm, turn: 0 }, at })), n, widthMm, { cornerMm });
+  if (fit.left.length) throw new Error(`marks test: ${fit.left.length} markers left out (${fit.left.map((l) => `${cells[l.index].marker} ${cells[l.index].sizeMm} mm: ${l.why}`).join(', ')})`);
+  fit.placed.forEach((p) => { cells[p.index].rings = p.rings; });
+  const levels = fit.placed.map((p) => cells[p.index].levelMm);
+  const ground = carveMarks(new Array(n * n).fill(plateMm), fit.placed, levels, n, widthMm).mm;
+  const words = texts.map((t) => ({ rings: [], numberRects: t.rects }));
+  const extra = markTriangles([...fit.placed, ...words], [...levels, ...words.map(() => 0)], ground, n, widthMm);
+  const stl = terrainStl(ground, n, widthMm, extra, null, cornerMm);
+  const height = Math.max(...extra.map((p) => p[2]));
+  return { stl, extra, cells, texts, sizeMm: [widthMm, widthMm, height], n, pitchMm: widthMm / (n - 1) };
+}
+
 /**
  * Cuts the roads whose class's level in levels (a track: its own) is down into a millimetre grid
  * (row 0 north) as grooves: the grid points within half the road's width of
