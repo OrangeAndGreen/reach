@@ -2013,6 +2013,27 @@ export function stampSpan(grids, used = null) {
 }
 
 /**
+ * Why a bin, or a mark (given), that no piece cut was left out: 'stamp' for
+ * a bin or hole mark on a stamp (set.invert), which cuts none, else
+ * 'outside', its centre or point off the print.
+ */
+export function leftOutWhy(set, mark = null) {
+  return set.invert && (!mark || isHole(mark)) ? 'stamp' : 'outside';
+}
+
+/**
+ * Whether a stamp has a raised road or track crossing sunk water, which it
+ * cuts as a plain groove rather than a bridge: some road class (when
+ * hasRoads) or track raised, and some water kind (when hasWater) or water
+ * of your own sunk.
+ */
+export function stampCrossesWater(set, { hasRoads = false, hasWater = false } = {}) {
+  const raised = (hasRoads && Object.values(set.roadMm || {}).some((v) => v > 0)) || (set.tracks || []).some((t) => t.levelMm > 0);
+  const sunk = (hasWater && Object.values(set.waterMm || {}).some((v) => v < 0)) || (set.waters || []).some((w) => w.levelMm < 0);
+  return raised && sunk;
+}
+
+/**
  * Levels with each raised one turned into a sink as deep and the rest left
  * out, by key ({ class: mm }) or as a list: a raised road on a print is a
  * groove of the same depth in its stamp, cut by carveRoads or carveMarks.

@@ -1775,11 +1775,11 @@ function sumTracks(pieces) {
 /**
  * What came of each bin, by id: { piece, floorMm, open } where it was cut, or
  * { why, other } where it was left out ('outside' when its centre is off the
- * print). Null without bins.
+ * print, 'stamp' on a stamp, which cuts none). Null without bins.
  */
 function sumBins(pieces, set) {
   if (!set.bins.length) return null;
-  const each = new Map(binCuts(set).map((b) => [b.id, { why: 'outside' }]));
+  const each = new Map(binCuts(set).map((b) => [b.id, { why: core.leftOutWhy(set) }]));
   for (const p of pieces) {
     if (!p.bins) continue;
     for (const l of p.bins.left) if (each.has(l.id)) each.set(l.id, { why: l.why, other: l.other, piece: p.name });
@@ -1817,11 +1817,11 @@ function fitPieceMarks(set, piece, bins, binClear, { n, cut, split }) {
 /**
  * What came of each mark, by id: { piece, numberWhy } where it printed (a
  * hole where it was cut, with open as a bin's), or { why } where it was left
- * out ('outside' when no piece has it). Null without marks.
+ * out ('outside' when no piece has it, 'stamp' for a hole on a stamp). Null without marks.
  */
 function sumMarks(pieces, set) {
   if (!set.marks.length) return null;
-  const each = new Map(set.marks.map((m) => [m.id, { why: 'outside' }]));
+  const each = new Map(set.marks.map((m) => [m.id, { why: core.leftOutWhy(set, m) }]));
   for (const p of pieces) {
     for (const l of p.marks?.left || []) if (l.why !== 'outside') each.set(l.id, { why: l.why, piece: p.name });
     for (const m of p.marks?.placed || []) each.set(m.id, { piece: p.name, numberWhy: m.numberWhy });
@@ -1938,7 +1938,7 @@ function stampText(m) {
     + `${thin.toFixed(1)} mm at its thinnest, under the highest ground. The flat back is the side to hold or glue a handle to${m.pieces[0].label ? ', and the label reads from it' : ''}. `
     + `Raised roads, tracks, marks, numbers and buildings are cut in as grooves and pits, so they stand up in the impression.`
     + (out.length ? ` A stamp leaves out ${out.join(' and ')}.` : '')
-    + (m.roads && set.waterMm && Object.values(set.waterMm).some((v) => v < 0) ? ' Bridges are a plain groove over the water, not an open span.' : '');
+    + (core.stampCrossesWater(set, { hasRoads: Boolean(m.roads), hasWater: Boolean(m.water?.readAt) }) ? ' Where a raised road or track crosses sunk water it is a plain groove, not an open span.' : '');
 }
 
 function showInvertControls() {
@@ -2219,6 +2219,7 @@ const BIN_WHY = {
   outside: 'Its centre is off the print, so it is left out.',
   edge: 'Too near the edge of the print (or a seam between pieces), so it is left out.',
   corner: 'In a rounded corner, so it is left out.',
+  stamp: 'Not on a stamp: bins and hole marks are left out of an inverted print.',
 };
 
 /** A bin's number field: [key, label, step, min, max]. */
@@ -2238,7 +2239,7 @@ const PATTERN_FIELDS = [
   ['rows', 'Down', 1, 1, core.BIN_COUNT_MAX, 'grid'],
   ['gapMm', 'Gap, mm', 0.5, 0, 100, 'grid'],
 ];
-const BIN_WHY_SOME = { outside: 'off the print', edge: 'too near the edge', corner: 'in a rounded corner' };
+const BIN_WHY_SOME = { outside: 'off the print', edge: 'too near the edge', corner: 'in a rounded corner', stamp: 'not on a stamp' };
 
 /** A ring's radius follows this, as its count, size or facing change, until another is typed. */
 const suggestedRadius = (bin) => core.ringRadius(bin, bin.count, binClearance());
@@ -2416,6 +2417,7 @@ const MARK_WHY = {
   edge: 'Too near the edge of the print (or a seam between pieces), so it is left out.',
   corner: 'In a rounded corner, so it is left out.',
   bin: 'Over a bin, or another hole, so it is left out.',
+  stamp: 'Not on a stamp: bins and hole marks are left out of an inverted print.',
 };
 
 /** What a card says of its mark: why it is left out, or what came of its number or its hole. */

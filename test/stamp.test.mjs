@@ -233,3 +233,24 @@ test('raised water adds to the stamp\'s ceiling, OpenStreetMap\'s when fetched a
   const ceil = core.stampCeilMm({ highMm: 5, baseMm: 3, raiseMm: core.stampRaiseMm(set, { hasWater: true }) });
   near(Math.min(...core.stampHeights(raised, ceil)), 4, 1e-9); // 3 mm base, plus the own water's extra 1 mm
 });
+
+test('a bin or hole mark left off a stamp says so, not that it is off the print', () => {
+  const hole = { marker: Object.keys(core.MARKERS).find((k) => core.MARKERS[k].hole) };
+  const dot = { marker: 'dot' };
+  assert.equal(core.leftOutWhy({ invert: true }), 'stamp');
+  assert.equal(core.leftOutWhy({ invert: true }, hole), 'stamp');
+  assert.equal(core.leftOutWhy({ invert: true }, dot), 'outside'); // a raised mark still prints on a stamp
+  assert.equal(core.leftOutWhy({ invert: false }), 'outside');
+  assert.equal(core.leftOutWhy({ invert: false }, hole), 'outside');
+});
+
+test('stampCrossesWater needs a raised road or track and sunk water, OpenStreetMap\'s or your own', () => {
+  const set = { roadMm: { ...core.NO_ROADS, motorway: 1.2 }, waterMm: { lakes: -0.6, wide: 0, narrow: 0 }, tracks: [], waters: [] };
+  assert.equal(core.stampCrossesWater(set, { hasRoads: true, hasWater: true }), true);
+  assert.equal(core.stampCrossesWater(set, { hasRoads: false, hasWater: true }), false);
+  assert.equal(core.stampCrossesWater(set, { hasRoads: true, hasWater: false }), false);
+  assert.equal(core.stampCrossesWater({ ...set, roadMm: { ...core.NO_ROADS, motorway: -1 } }, { hasRoads: true, hasWater: true }), false);
+  // a raised track over your own sunk water
+  assert.equal(core.stampCrossesWater({ ...set, roadMm: core.NO_ROADS, waterMm: core.NO_WATER, tracks: [{ levelMm: 0.8 }], waters: [{ levelMm: -0.6 }] }), true);
+  assert.equal(core.stampCrossesWater({ ...set, tracks: [{ levelMm: 0.8 }], waters: [{ levelMm: 1 }] }), false);
+});
