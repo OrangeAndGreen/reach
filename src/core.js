@@ -1964,18 +1964,52 @@ export function stampCeilMm({ highMm, raiseMm = 0, baseMm }) {
 
 /**
  * The most anything raised stands over the ground on a print with set's
- * settings (mm): raised road classes (when hasRoads), tracks, marks and their
+ * settings (mm): raised road classes (when hasRoads), raised water kinds
+ * (when hasWater) and raised water of your own, tracks, marks and their
  * numbers, the shoreline ridge, and buildingMm, how far the tallest building
  * stands over the highest ground. The stamp is cut that much deeper.
+ * Raised water stands its level over the lowest water near it (carveWater,
+ * carveRivers), so never more than that over the highest ground.
  */
-export function stampRaiseMm(set, { hasRoads = false, buildingMm = 0, numbered = false } = {}) {
+export function stampRaiseMm(set, { hasRoads = false, hasWater = false, buildingMm = 0, numbered = false } = {}) {
   const ups = [0, buildingMm];
   if (hasRoads) ups.push(...Object.values(set.roadMm || {}));
+  if (hasWater) ups.push(...Object.values(set.waterMm || {}));
+  for (const w of set.waters || []) ups.push(w.levelMm);
   for (const t of set.tracks || []) ups.push(t.levelMm);
   for (const m of set.marks || []) if (!MARKERS[m.marker]?.hole) ups.push(m.levelMm);
   if (numbered) ups.push(MARK_NUMBER_MM);
   if (set.shoreRidge) ups.push(set.shoreMm);
   return Math.max(...ups.filter(Number.isFinite));
+}
+
+/**
+ * The lowest of several grids at each point: the cuts made into a stamp, each
+ * measured from the same uncut grid, together. Where a groove crosses a pit
+ * the deeper wins, rather than one cut measured from the floor of another.
+ */
+export function lowestOf(grids) {
+  const out = grids[0].slice();
+  for (const g of grids.slice(1)) for (let k = 0; k < out.length; k++) if (g[k] < out[k]) out[k] = g[k];
+  return out;
+}
+
+/**
+ * How thin and how thick a stamp is (mm): the lowest and highest of its
+ * pieces' grids, counting only the grid points used marks (shapeCells'), the
+ * ones a round or hex shape prints; all of them when used is null. A loop,
+ * not a spread, so a fine grid's million points fit.
+ */
+export function stampSpan(grids, used = null) {
+  let thinMm = Infinity, thickMm = -Infinity;
+  for (const mm of grids) {
+    for (let k = 0; k < mm.length; k++) {
+      if (used && !used[k]) continue;
+      if (mm[k] < thinMm) thinMm = mm[k];
+      if (mm[k] > thickMm) thickMm = mm[k];
+    }
+  }
+  return { thinMm, thickMm };
 }
 
 /**

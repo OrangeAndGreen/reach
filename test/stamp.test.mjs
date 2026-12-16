@@ -179,3 +179,57 @@ test('a print KML keeps Invert, and a file from before it is a print', () => {
   const old = text.replace(/\s*<Data name="stampInvert">.*<\/Data>/, '');
   assert.equal(core.parsePrintKml(old).set.invert, false);
 });
+
+test('a track along a raised road is cut once, as deep as the deeper, not one groove on the other', () => {
+  const flat = new Array(n * n).fill(5);
+  const ceil = core.stampCeilMm({ highMm: 5, baseMm: 3, raiseMm: 1.2 });
+  const base = core.stampHeights(flat, ceil); // 4.2 mm thick
+  const line = [[2, 20], [38, 20]];
+  const road = core.carveRoads(base, [{ cls: 'motorway', line }], n, { widthMm: w, mmPerMetre: 0.004, levels: core.raisedAsSunk({ ...core.NO_ROADS, motorway: 1.2 }) });
+  const track = core.carveRoads(base, [{ cls: 'track', line, levelMm: -0.8, widthMm: core.TRACK_WIDTH_MM }], n, { widthMm: w, mmPerMetre: 0.004 });
+  const mid = 10 * n + 10;
+  near(core.lowestOf([base, road.mm, track.mm])[mid], 3, 1e-9); // the road's 1.2 mm, not 1.2 + 0.8
+  // cut one after the other, as before, the track went on down from the road's floor
+  const stacked = core.carveRoads(road.mm, [{ cls: 'track', line, levelMm: -0.8, widthMm: core.TRACK_WIDTH_MM }], n, { widthMm: w, mmPerMetre: 0.004 });
+  near(stacked.mm[mid], 2.2, 1e-9);
+  near(core.lowestOf([base, road.mm, track.mm])[0], 4.2, 1e-9);
+});
+
+test('a mark on a building is a pit as deep as the deeper of the two, measured from the uncut stamp', () => {
+  const ceil = 20;
+  const base = new Array(n * n).fill(ceil - 5);
+  const ring = [[9, 9], [21, 9], [21, 21], [9, 21]];
+  const built = core.carveBuildings(base, [{ rings: [ring], heightM: 100, groundM: 0 }], n, { widthMm: w, toMm: () => 5, mmPerMetre: 0.02, exaggeration: 1, ceilMm: ceil });
+  const mark = core.carveMarks(base, [{ rings: [ring] }], core.raisedAsSunk([1]), n, w);
+  const inside = (n - 1 - 7) * n + 7;
+  near(core.lowestOf([base, built.mm, mark.mm])[inside], ceil - 7, 1e-9); // the building's 2 mm, not 2 + 1
+});
+
+test('stampSpan counts only the points a round or hex shape prints, and copes with a fine grid', () => {
+  const grid = new Array(n * n).fill(5);
+  grid[0] = 0.5; grid[n - 1] = 40; // the corners, outside a circle
+  const outline = core.shapeOutline('circle', w);
+  const { used } = core.shapeCells(outline.ring, n, w);
+  assert.equal(used[0], 0);
+  assert.deepEqual(core.stampSpan([grid], used), { thinMm: 5, thickMm: 5 });
+  assert.deepEqual(core.stampSpan([grid]), { thinMm: 0.5, thickMm: 40 });
+  const hex = core.shapeCells(core.shapeOutline('hexagon', w).ring, n, w).used;
+  assert.deepEqual(core.stampSpan([grid, grid.map((z) => z + 1)], hex), { thinMm: 5, thickMm: 6 });
+  // a spread over this many points throws RangeError in Math.min(...)
+  const big = new Float64Array(2_000_000).fill(3);
+  big[1_500_000] = 9;
+  assert.deepEqual(core.stampSpan([big]), { thinMm: 3, thickMm: 9 });
+});
+
+test('raised water adds to the stamp\'s ceiling, OpenStreetMap\'s when fetched and your own always', () => {
+  const set = { roadMm: core.NO_ROADS, waterMm: { lakes: 1.5, wide: -0.6, narrow: 0.4 }, waters: [{ levelMm: 2.5 }, { levelMm: -0.6 }], tracks: [], marks: [] };
+  assert.equal(core.stampRaiseMm({ ...set, waters: [] }), 0);
+  assert.equal(core.stampRaiseMm({ ...set, waters: [] }, { hasWater: true }), 1.5);
+  assert.equal(core.stampRaiseMm(set), 2.5);
+  // a lake raised on the highest ground still leaves the base under it in the stamp
+  const ground = new Array(n * n).fill(5);
+  const lake = new Uint8Array(n * n).fill(1);
+  const raised = core.carveWater(ground, lake, n, -1.5);
+  const ceil = core.stampCeilMm({ highMm: 5, baseMm: 3, raiseMm: core.stampRaiseMm(set, { hasWater: true }) });
+  near(Math.min(...core.stampHeights(raised, ceil)), 4, 1e-9); // 3 mm base, plus the own water's extra 1 mm
+});

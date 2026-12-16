@@ -1532,7 +1532,7 @@ async function buildModel() {
         for (const b of placed?.buildings || []) buildingMm = Math.max(buildingMm, s.toMm(b.groundM) + b.heightM * s.mmPerMetre * set.exaggeration - s.toMm(s.highM));
       }
       const numbered = core.markNumbers(set.marks).some((v) => v != null);
-      ceilMm = core.stampCeilMm({ highMm, baseMm: builtSet.baseMm, raiseMm: core.stampRaiseMm(set, { hasRoads: Boolean(roadReply), buildingMm, numbered }) });
+      ceilMm = core.stampCeilMm({ highMm, baseMm: builtSet.baseMm, raiseMm: core.stampRaiseMm(set, { hasRoads: Boolean(roadReply), hasWater: Boolean(waterReply), buildingMm, numbered }) });
     }
     const pieces = read.map(({ piece, heights, placed, buildings }) => {
       const scaled = core.printHeights(heights, { ...builtSet, lowM }, cut?.used);
@@ -1594,31 +1594,34 @@ async function buildModel() {
         marks.mask = sunk.mask;
       }
       // Invert: everything sunk so far stands up on the stamp; what a print raises as solids is cut into it instead.
+      // Each cut is measured from the same uncut stamp and the deepest kept, so a track along a road or a road past a building doesn't stack.
       if (set.invert) {
-        scaled.mm = core.stampHeights(scaled.mm, ceilMm);
+        const base = core.stampHeights(scaled.mm, ceilMm);
+        const cuts = [base];
         const or = (a, b) => (a ? a.map((v, k) => v | b[k]) : b);
         if (placed) {
           const standing = placed.buildings;
-          scaled.mm = core.carveBuildings(scaled.mm, standing, n, { ...pieceSet, ...scaled, ceilMm }).mm;
+          cuts.push(core.carveBuildings(base, standing, n, { ...pieceSet, ...scaled, ceilMm }).mm);
           buildings.count = standing.length;
         }
         if (ways) {
-          const cutIn = core.carveRoads(scaled.mm, ways, n, { ...pieceSet, ...scaled, levels: core.raisedAsSunk(set.roadMm), widths: set.roadWidthMm, heights });
-          scaled.mm = cutIn.mm;
+          const cutIn = core.carveRoads(base, ways, n, { ...pieceSet, ...scaled, levels: core.raisedAsSunk(set.roadMm), widths: set.roadWidthMm, heights });
+          cuts.push(cutIn.mm);
           roadMask = or(roadMask, cutIn.mask);
         }
         if (trackWays) {
-          const cutIn = core.carveRoads(scaled.mm, trackWays.map((w) => ({ ...w, levelMm: w.levelMm > 0 ? -w.levelMm : 0 })), n, { ...pieceSet, ...scaled, heights });
-          scaled.mm = cutIn.mm;
+          const cutIn = core.carveRoads(base, trackWays.map((w) => ({ ...w, levelMm: w.levelMm > 0 ? -w.levelMm : 0 })), n, { ...pieceSet, ...scaled, heights });
+          cuts.push(cutIn.mm);
           trackMask = or(trackMask, cutIn.mask);
         }
         if (marks) {
           const items = [...marks.fit.placed, ...marks.fit.placed.flatMap((p) => (p.numberRects || []).map((rect) => ({ rings: [rect] })))];
           const levels = [...core.raisedAsSunk(marks.levels), ...items.slice(marks.fit.placed.length).map(() => -core.MARK_NUMBER_MM)];
-          const cutIn = core.carveMarks(scaled.mm, items, levels, n, set.widthMm);
-          scaled.mm = cutIn.mm;
+          const cutIn = core.carveMarks(base, items, levels, n, set.widthMm);
+          cuts.push(cutIn.mm);
           marks.mask = or(marks.mask, cutIn.mask);
         }
+        scaled.mm = core.lowestOf(cuts);
       }
       // the bins first, closing the ground round them, then the buildings clear of them
       const binTris = bins?.placed.length ? core.binTriangles(scaled.mm, n, set.widthMm, bins.cells, bins.placed) : [];
@@ -1697,6 +1700,8 @@ async function buildModel() {
       bins: sumBins(pieces, set),
       marks: sumMarks(pieces, set),
       binRaiseMm,
+      // the grid points a round or hex shape prints, for the stamp's thinnest and thickest
+      used: cut?.used || null,
     };
     showPieceChoice();
     showModel();
@@ -1927,7 +1932,7 @@ $('print-infill').addEventListener('change', buildModel);
 /** What Invert made: how the stamp is cut and pressed, and what it left out. */
 function stampText(m) {
   const { set } = m;
-  const thin = Math.min(...m.pieces.map((p) => Math.min(...p.scaled.mm)));
+  const thin = core.stampSpan(m.pieces.map((p) => p.scaled.mm), m.used).thinMm;
   const out = [set.bins.length && 'bins', set.marks.some(core.isHole) && 'hole marks'].filter(Boolean);
   return `Heights inverted and mirrored left to right, so pressed face down into snow or sand it leaves the ground the right way round, the print's top still at the top; `
     + `${thin.toFixed(1)} mm at its thinnest, under the highest ground. The flat back is the side to hold or glue a handle to${m.pieces[0].label ? ', and the label reads from it' : ''}. `
@@ -2692,7 +2697,7 @@ function renderPrintTable() {
   const { set, pieces } = m;
   const split = pieces.length > 1, first = pieces[0], scaled = first.scaled;
   // a stamp is thickest under the lowest ground
-  const tallMm = set.invert ? Math.max(...pieces.map((p) => Math.max(...p.scaled.mm))) : set.baseMm + (m.binRaiseMm || 0) + m.reliefMm;
+  const tallMm = set.invert ? core.stampSpan(pieces.map((p) => p.scaled.mm), m.used).thickMm : set.baseMm + (m.binRaiseMm || 0) + m.reliefMm;
   const acrossMm = set.widthMm * set.cols, downMm = set.widthMm * set.rows;
   const scale = Math.round((set.sideKm * 1e6) / acrossMm);
   const side = (km) => core.formatSide(km, state.units);
