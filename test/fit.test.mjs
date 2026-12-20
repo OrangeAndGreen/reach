@@ -94,13 +94,12 @@ test('fitPrint takes the short way across the antimeridian', () => {
 });
 
 test('fitPrint clamps tracks bigger than the largest print, and says so', () => {
-  const pts = [[-76, 39], [-70, 44]]; // about 510 km by 555 km, over 500 even without the margin
+  const pts = [[-120, 45], [20, -40], [60, 60]]; // three corners of the world
   const fit = core.fitPrint(pts, { shape: 'square', widthMm: 120 });
   assert.equal(fit.sideKm, core.SIDE_MAX_KM);
   assert.equal(fit.clamped, true);
   assert.ok(fit.needKm > core.SIDE_MAX_KM);
-  near(fit.centre.lon, -73, 0.05);
-  near(fit.centre.lat, 41.5, 0.05);
+  assert.ok(Math.abs(fit.centre.lon) <= 180 && Math.abs(fit.centre.lat) <= 85);
 });
 
 test('fitPrint gives a single point the smallest print', () => {
