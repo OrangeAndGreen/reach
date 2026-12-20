@@ -1389,7 +1389,8 @@ async function buildModel() {
     const n = set.cells;
     // One zoom for every piece, so the side two pieces share is read alike.
     const z = core.printZoom(centre, pieceSet.sideKm, n, undefined, plan.pieces.map((p) => p.frame));
-    const pixel = core.pixelMetres(centre.lat, z);
+    const frames = plan.pieces.map((p) => p.frame);
+    const pixel = core.printPixelMetres(centre, z, frames);
     // Past zoom 10 the tiles have no sea floor, so it comes from zoom 10, under the detailed land.
     const seaZoom = set.seaFloorM > 0 ? Math.min(z, core.SEA_FLOOR_ZOOM) : null;
     // A square keeps the whole grid and its own rounded corners; any other shape is cut from the grid.
@@ -1667,7 +1668,7 @@ async function buildModel() {
       return { name: piece.name, col: piece.col, row: piece.row, corners: piece.corners, stl, top, outline, scaled, set: pieceSet, ceilMm, buildings, roads, water, tracks, shore, label, balance, bins: binned, marks: marked };
     });
     state.model = {
-      set, centre, plan, pieces, zoom: z, pixel, seaZoom, seaPixel: seaZoom == null ? null : core.pixelMetres(centre.lat, seaZoom),
+      set, centre, plan, pieces, zoom: z, pixel, seaZoom, seaPixel: seaZoom == null ? null : core.printPixelMetres(centre, seaZoom, frames),
       lowM, highM: Math.max(...pieces.map((p) => p.scaled.highM)), reliefMm: Math.max(...pieces.map((p) => p.scaled.reliefMm)),
       buildings: sumBuildings(pieces),
       roads: sumRoads(pieces),
@@ -1702,7 +1703,7 @@ async function buildModel() {
     const grid = split
       ? `sampled on ${pieces.length} pieces of ${n} × ${n}, each with its base under ${core.formatHeight(lowM, state.units)}, the lowest point of the set, so their sides meet.`
       : `sampled on a ${n} × ${n} grid.`;
-    status('print', `Terrain read at ${Math.round(pixel)} m per pixel${sea} and ${grid}${smooth}${skewed}${laid}${lifted}${missed}`, Boolean(missed));
+    status('print', `Terrain read at ${plan.frame.projected ? 'up to ' : ''}${Math.round(pixel)} m per pixel${sea} and ${grid}${smooth}${skewed}${laid}${lifted}${missed}`, Boolean(missed));
     $('print-stl').disabled = false;
     $('print-kml').disabled = false;
   } catch (err) {
@@ -1826,10 +1827,11 @@ $('print-view').addEventListener('change', showModel);
 $('print-run').addEventListener('click', buildModel);
 // "Your own…" opens a box for a side typed by hand, which joins the list in order.
 let lastSide = $('print-side').value;
+let stretchOwn = false; // whether the height stretch was set by hand, so a size never changes it
 let stretchWas = null; // the stretch to go back to when a continent's default has taken its place
-/** Takes note of the size now chosen, and moves the height stretch to a continent's default, or back from it. */
+/** Takes note of the size now chosen, and moves a height stretch not set by hand to a continent's default, or back from it. */
 function sideTaken() {
-  const next = core.stretchForSide({ stretch: stretch(), was: stretchWas }, Number(lastSide), Number($('print-side').value));
+  const next = core.stretchForSide({ stretch: stretch(), own: stretchOwn, was: stretchWas }, Number($('print-side').value));
   stretchWas = next.was;
   if (next.stretch !== stretch()) setStretch(next.stretch);
   lastSide = $('print-side').value;
@@ -1892,7 +1894,7 @@ function setStretch(value) {
   $('print-exag').value = String(stretchStops.indexOf(value));
   $('print-exag-value').textContent = `× ${value}`;
 }
-$('print-exag').addEventListener('input', () => { $('print-exag-value').textContent = `× ${stretch()}`; });
+$('print-exag').addEventListener('input', () => { stretchOwn = true; $('print-exag-value').textContent = `× ${stretch()}`; });
 $('print-exag').addEventListener('change', buildModel);
 for (const id of ['print-pitch', 'print-base', 'print-default']) $(id).addEventListener('change', buildModel);
 
@@ -1975,7 +1977,7 @@ for (const id of ['print-shape', 'print-aspect', 'print-pieces']) $(id).addEvent
 $('print-turn').addEventListener('input', () => { showShapeControls(); drawPrintSquare(false); });
 $('print-turn').addEventListener('change', buildModel);
 showShapeControls();
-setStretch(1.5);
+setStretch(core.DEFAULT_STRETCH);
 function showSeaControls() {
   const on = Number($('print-sea').value) > 0;
   $('print-depth-field').hidden = !on;
@@ -2732,6 +2734,7 @@ function suggestText({ set, lowM, highM }) {
 $('print-table').addEventListener('click', (e) => {
   const value = Number(e.target.closest('button.suggest')?.dataset.stretch);
   if (!value) return;
+  stretchOwn = true;
   setStretch(value);
   buildModel();
 });
@@ -3003,7 +3006,7 @@ $('print-file').addEventListener('change', async () => {
   choose('print-pitch', pitch, `${set.cells} × ${set.cells}, from the file`);
   choose('print-base', set.baseMm, `${set.baseMm} mm`);
   setStretch(set.exaggeration);
-  stretchWas = null;
+  ({ own: stretchOwn, was: stretchWas } = core.stretchFromFile(set.exaggeration, set.sideKm));
   choose('print-sea', set.seaFloorM, `Down to ${core.formatHeight(set.seaFloorM, state.units)}`);
   const depth = $('print-depth');
   if (set.depthStretch > Number(depth.max)) depth.max = String(set.depthStretch);
@@ -3083,7 +3086,11 @@ $('print-candidate').addEventListener('change', () => {
   showBuildingControls();
   showRoadControls();
   showWaterControls();
-  if (c.exaggeration != null) setStretch(c.exaggeration);
+  if (c.exaggeration != null) {
+    setStretch(c.exaggeration);
+    stretchOwn = false; // the place's stretch, not one set by hand
+    stretchWas = null;
+  }
   setPrintCentre(c.centre);
   const extras = [c.seaFloorM && 'the sea floor to full depth', c.buildings && 'buildings', c.exaggeration != null && `stretch × ${c.exaggeration}`].filter(Boolean);
   const hint = $('print-candidate-hint');

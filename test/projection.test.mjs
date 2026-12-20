@@ -311,16 +311,30 @@ test('a continent starts stretched so a 4,000 m range stands about 4% of the wid
 });
 
 test('the stretch goes to the default as a print passes 500 km, and back as it returns', () => {
-  let s = core.stretchForSide({ stretch: 1.5 }, 20, 4800);
-  assert.deepEqual(s, { stretch: 45, was: 1.5 });
-  s = core.stretchForSide(s, 4800, 8200);
-  assert.deepEqual(s, { stretch: 80, was: 1.5 });
-  assert.deepEqual(core.stretchForSide(s, 8200, 20), { stretch: 1.5, was: null });
-  // one set by hand stays, and so does a higher one
-  assert.deepEqual(core.stretchForSide({ stretch: 60, was: 1.5 }, 8200, 4800), { stretch: 60, was: null });
-  assert.deepEqual(core.stretchForSide({ stretch: 60, was: null }, 8200, 20), { stretch: 60, was: null });
-  assert.deepEqual(core.stretchForSide({ stretch: 50 }, 500, 1000), { stretch: 50, was: null });
-  assert.deepEqual(core.stretchForSide({ stretch: 3 }, 20, 160), { stretch: 3, was: null });
+  let s = core.stretchForSide({ stretch: 1.5, own: false, was: null }, 4800);
+  assert.deepEqual(s, { stretch: 45, own: false, was: 1.5 });
+  s = core.stretchForSide(s, 8200);
+  assert.deepEqual(s, { stretch: 80, own: false, was: 1.5 });
+  assert.deepEqual(core.stretchForSide(s, 20), { stretch: 1.5, own: false, was: null });
+  assert.deepEqual(core.stretchForSide({ stretch: 1, own: false, was: null }, 160), { stretch: 1, own: false, was: null });
+});
+
+test('a stretch set by hand is never changed by the size, over 500 km or back', () => {
+  for (const stretch of [1.5, 10, 60]) {
+    for (const km of [20, 500, 501, 4800, 10000]) assert.equal(core.stretchForSide({ stretch, own: true, was: null }, km).stretch, stretch);
+  }
+  // set by hand on a continent, it stays on the way back too
+  assert.deepEqual(core.stretchForSide({ stretch: 60, own: true, was: 1.5 }, 20), { stretch: 60, own: true, was: null });
+});
+
+test('a continent opened from a file at its default stretch goes back like one never saved', () => {
+  const opened = core.stretchFromFile(45, 4800);
+  assert.deepEqual(opened, { stretch: 45, own: false, was: core.DEFAULT_STRETCH });
+  assert.equal(core.stretchForSide(opened, 20).stretch, 1.5);
+  // any other stretch in a file was chosen, so it stays
+  assert.equal(core.stretchForSide(core.stretchFromFile(60, 4800), 20).stretch, 60);
+  assert.equal(core.stretchForSide(core.stretchFromFile(3, 20), 4800).stretch, 3);
+  assert.equal(core.stretchForSide(core.stretchFromFile(1.5, 20), 4800).stretch, 45);
 });
 
 test('a continent saves to a KML and opens the same, its ring closed and within 180 degrees', () => {
@@ -338,4 +352,88 @@ test('a continent saves to a KML and opens the same, its ring closed and within 
     assert.ok(pts.every(([lon, lat]) => Math.abs(lon) <= 180 && Math.abs(lat) <= 90));
   }
   assert.ok(!core.printKml({ centre: us, set: { sideKm: 500, widthMm: 120, cells: 201, exaggeration: 2, baseMm: 3 } }).includes('Lambert'));
+});
+
+// ---------- from the review of 2026-12-20 ----------
+
+test('pixels are as fine as the grid over the whole of a projected print, near a pole too', () => {
+  for (const [c, sideKm] of [[{ lat: -85, lon: 0 }, 6000], [{ lat: 80, lon: 0 }, 6000], [{ lat: 85, lon: 0 }, 10000], [{ lat: 72, lon: -42 }, 3000], [us, 4800], [africa, 8200]]) {
+    const n = 201, frames = [core.printFrame(c, sideKm, 120)], z = core.printZoom(c, sideKm, n, undefined, frames);
+    const px = core.gridPixels(frames[0], n, z);
+    let widest = 0;
+    for (const y of px.ys) widest = Math.max(widest, core.pixelMetres(core.tileToLonLat(0, y / 256, z).lat, z));
+    assert.ok(widest <= (sideKm * 1000) / (n - 1), `${c.lat}: ${Math.round(widest)} m at zoom ${z}`);
+    // the figure the page and the KML give is the widest one
+    near(core.printPixelMetres(c, z, frames) / widest, 1, 0.01);
+    assert.ok(core.pixelTiles(px, z).length <= 100);
+  }
+  assert.equal(core.printPixelMetres(us, 8, [core.printFrame(us, 500, 120)]), core.pixelMetres(us.lat, 8));
+});
+
+test('dragging one side of a projected rectangle leaves the middle of the opposite side where it is', () => {
+  const mids = (p) => { const h = 120 / p.aspect; return { left: [0, 60], right: [120, 60], bottom: [60, 60 - h / 2], top: [60, 60 + h / 2] }; };
+  const across = { left: 'right', right: 'left', top: 'bottom', bottom: 'top' };
+  for (const [centre, sideKm, toMm] of [
+    [us, 4800, 30], [us, 4800, -25], [africa, 8200, 12], [{ lat: -30, lon: 178 }, 3000, 40], // all projected
+    [us, 450, 30], [us, 560, -25], // over the 500 km threshold, each way
+  ]) {
+    for (const bearing of [0, 25, -90]) {
+      for (const edge of Object.keys(across)) {
+        const print = { centre: { lat: centre.lat, lon: centre.lon }, sideKm, widthMm: 120, bearing, aspect: 2 };
+        const f = core.printFrame(print.centre, sideKm, 120, bearing), at = mids(print)[edge];
+        const out = { left: [-1, 0], right: [1, 0], bottom: [0, -1], top: [0, 1] }[edge];
+        const next = core.dragOutline(print, edge, f.toLonLat(...at), f.toLonLat(at[0] + out[0] * toMm, at[1] + out[1] * toMm));
+        assert.ok(next.sideKm !== sideKm || next.aspect !== 2, 'it moved');
+        if (!core.isProjected(sideKm) && !core.isProjected(next.sideKm)) continue; // flat both ways, as it always was
+        const was = f.toLonLat(...mids(print)[across[edge]]);
+        const now = core.printFrame(next.centre, next.sideKm, 120, bearing).toLonLat(...mids(next)[across[edge]]);
+        const km = core.haversineKm(was, now);
+        assert.ok(km < 1e-3, `${sideKm} km at ${bearing}, ${edge}: the side opposite moved ${km.toFixed(1)} km`);
+      }
+    }
+  }
+});
+
+test('a side dragged to where no print could keep the opposite side leaves the print as it was', () => {
+  const print = { centre: { lat: 84, lon: 0 }, sideKm: 3000, widthMm: 120, bearing: 0, aspect: 2 };
+  const f = core.printFrame(print.centre, 3000, 120);
+  const next = core.dragOutline(print, 'top', f.toLonLat(60, 90), f.toLonLat(60, 120));
+  assert.deepEqual(next, { centre: print.centre, sideKm: 3000, aspect: 2 });
+});
+
+test('an ocean round the world keeps the land its island rings leave dry', () => {
+  const n = 61, high = new Array(n * n).fill(50), f = core.printFrame(africa, 8200, 120);
+  const land = [[-18, 15], [-5, 36], [32, 31], [52, 11], [35, -25], [20, -35], [9, 0]];
+  const box = [];
+  for (let lon = -180; lon < 180; lon += 10) box.push([lon, -85]);
+  box.push([180, -85]);
+  for (let lon = 180; lon > -180; lon -= 10) box.push([lon, 85]);
+  box.push([-180, 85]);
+  for (const outer of [box, [[-180, -90], [180, -90], [180, 90], [-180, 90]]]) {
+    const [{ points }] = core.kmlWaterPoints([{ name: 'Ocean', rings: [outer, land], levelMm: -1 }], high, n, 120, f);
+    const at = (lon, lat) => { const [x, y] = f.toMm(lon, lat); return points[(n - 1 - Math.round(y / 2)) * n + Math.round(x / 2)]; };
+    assert.equal(at(22, 0), 0, 'the Congo is dry');
+    assert.equal(at(20, 20), 0, 'the Sahara is dry');
+    assert.equal(at(-5, -15), 1, 'the Atlantic is water');
+    assert.equal(at(50, -20), 1, 'the Indian Ocean is water');
+  }
+});
+
+test('a far ocean drawn across the antimeridian or round a pole stays where it is', () => {
+  const n = 61, high = new Array(n * n).fill(50), f = core.printFrame(africa, 8200, 120);
+  const count = (ring) => core.kmlWaterPoints([{ name: 'w', rings: [ring], levelMm: -1 }], high, n, 120, f)[0].points.reduce((s, v) => s + v, 0);
+  assert.equal(count([[150, -25], [-120, -25], [-120, 25], [150, 25]]), 0); // the Pacific
+  const southern = Array.from({ length: 36 }, (_, k) => [((k * 10 + 180) % 360) - 180, -60]);
+  assert.equal(count(southern), 0); // no part of it is on this print
+  const polar = core.printFrame({ lat: 70, lon: 0 }, 9000, 120);
+  const [{ points }] = core.kmlWaterPoints([{ name: 'w', rings: [southern.map(([lon]) => [lon, -70])], levelMm: -1 }], high, n, 120, polar);
+  assert.equal(points.reduce((s, v) => s + v, 0), 0);
+});
+
+test('a size in miles reads to two places on a continent label, and as it always has on a smaller one', () => {
+  const lines = (sideKm, shape) => core.labelLines(us, { sideKm, widthMm: 120, shape, aspect: 2, exaggeration: 45, label: true }).lines;
+  const mi = (v) => v * 1.609344;
+  assert.ok(lines(mi(3000), 'square').includes('4828.03 × 4828.03 KM'), lines(mi(3000), 'square').join('|'));
+  assert.ok(lines(mi(3000), 'rectangle').includes('4828.03 × 2414.01 KM'));
+  assert.ok(lines(mi(2), 'square').includes('3.218688 × 3.22 KM'));
 });

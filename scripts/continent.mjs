@@ -75,7 +75,7 @@ for (const name of names) {
   writeFileSync(file, new Uint8Array(stl));
   const done = performance.now();
   console.log(`${file}: ${candidate.name}, ${sideKm} km on ${widthMm} mm, stretch x${set.exaggeration}`);
-  console.log(`  ${list.length} tiles at zoom ${z} (${fetched - before} fetched), ${Math.round(core.pixelMetres(centre.lat, z) / 1000)} km a pixel, ${n} x ${n} grid ${(sideKm / (n - 1)).toFixed(0)} km a step`);
+  console.log(`  ${list.length} tiles at zoom ${z} (${fetched - before} fetched), up to ${Math.round(core.printPixelMetres(centre, z, [frame]) / 1000)} km a pixel, ${n} x ${n} grid ${(sideKm / (n - 1)).toFixed(0)} km a step`);
   console.log(`  ${Math.round(scaled.lowM)} to ${Math.round(scaled.highM)} m, ${scaled.reliefMm.toFixed(1)} mm of relief over a ${set.baseMm} mm base; suggested for this ground x${core.suggestStretch(scaled.highM - Math.max(scaled.lowM, 0), sideKm)}`);
   console.log(`  ${new DataView(stl).getUint32(80, true).toLocaleString('en-US')} triangles, ${(stl.byteLength / 1048576).toFixed(1)} MB; tiles ${((read - start) / 1000).toFixed(1)} s, model ${((done - read) / 1000).toFixed(1)} s`);
 }

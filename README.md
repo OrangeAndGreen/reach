@@ -26,7 +26,7 @@ when the sun reaches it. Four tools on one map:
   which grows with the square root of how flat it is (Mt Washington's 20 km
   ×1.5, Boston's ×6, at most ×20), with a button to use it. A print over 500 km across starts stretched instead,
   in step with its size, so a 4,000 m range stands about 4% of the model's width: ×45 for the contiguous
-  United States, ×80 for Africa. A stretch you set yourself stays. The default is the 20 km around Mt Washington:
+  United States, ×80 for Africa. A stretch you set yourself, at any size, is never changed for you. The default is the 20 km around Mt Washington:
   120 × 120 × 17.6 mm at ×1.5. **Download KML** saves the outline for Google
   Earth along with every setting (centre, size, width, detail, stretch, base, sea floor, shoreline, label and its text, corners, shape, turn, each track printed, as its own line with its level, each area of water, as its own polygons with its level, each bin, as a pin at its centre with its ring or grid, and each mark, as a point of its own with its marker, size, level and label)
   and what came of them (tile zoom, metres per pixel, lowest and highest point,
@@ -271,8 +271,9 @@ ES modules, which is why it needs the little server rather than file://.
   outline bends to match. Two such prints share no edge, so there are no
   arrows to step one over: split one into pieces instead. Roads, buildings and
   OpenStreetMap's water keep their own size limits. Peaks read lower than they
-  stand, as a pixel of the tiles is 15 km (US) or 39 km (Africa) across on a
-  120 mm print. Land below sea level is cut flat with the sea, as on any print.
+  stand, as a pixel of the tiles is up to 19 km (US) or 39 km (Africa) across
+  on a 120 mm print. Dragging a rectangle's side keeps the middle of the
+  opposite side where it is; its ends swing a little, as the print keeps its turn. Land below sea level is cut flat with the sea, as on any print.
   `node scripts/continent.mjs` writes both continents' STLs to `output/`.
 
 ## Layout

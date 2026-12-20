@@ -708,7 +708,7 @@ export function lineLonLat(frame, a, b) {
   return out;
 }
 
-/** How near the point opposite a projected print's centre (degrees) a line or area is too stretched to place. */
+/** How near the point opposite a projected print's centre (degrees) a line is too stretched to place. */
 const FAR_SIDE_DEG = 30;
 
 /**
@@ -912,6 +912,9 @@ export function outlineEdge(shape, widthMm, aspect, [x, y]) {
  * and its opposite side stays put, so the centre moves half as far, and
  * moving a short side changes the aspect instead of the size across. Sizes
  * snap with snapSideKm and the aspect stays within ASPECT_MIN to ASPECT_MAX.
+ * On a projected print the middle of the opposite side stays put and its ends
+ * swing a little, as the print keeps its turn about a centre that has moved.
+ * Where no centre could hold it (over a pole) the print stays as it was.
  * Returns { centre, sideKm, aspect }.
  */
 export function dragOutline(print, edge, from, to) {
@@ -925,16 +928,46 @@ export function dragOutline(print, edge, from, to) {
   }
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
   const at = (mx, my) => { const p = frame.toLonLat(mx, my); return { lat: p.lat, lon: p.lon }; };
+  // the print resized to km across, keep the model point whose ground stays put and [u, v] where it lies from the new centre (km)
+  const settle = (guess, km, newAspect, keep, uv) => {
+    const next = frame.projected || isProjected(km) ? centreKeeping(at(...keep), uv, bearing, km, guess.lat) : guess;
+    return next ? { centre: next, sideKm: km, aspect: newAspect } : { centre, sideKm, aspect };
+  };
   if (edge === 'left' || edge === 'right') {
     const shortKm = sideKm / aspect, sign = edge === 'right' ? 1 : -1;
     const longKm = clamp(snapSideKm((widthMm + sign * (x - x0)) * kmPerMm), Math.max(SIDE_MIN_KM, shortKm * ASPECT_MIN), Math.min(SIDE_MAX_KM, shortKm * ASPECT_MAX));
     const half = longKm / kmPerMm / 2;
-    return { centre: at(edge === 'right' ? half : widthMm - half, c), sideKm: longKm, aspect: longKm / shortKm };
+    return settle(at(edge === 'right' ? half : widthMm - half, c), longKm, longKm / shortKm, [edge === 'right' ? 0 : widthMm, c], [(-sign * longKm) / 2, 0]);
   }
   const h = widthMm / aspect, sign = edge === 'top' ? 1 : -1;
   const shortKm = clamp(snapSideKm((h + sign * (y - y0)) * kmPerMm), sideKm / ASPECT_MAX, sideKm / ASPECT_MIN);
   const half = shortKm / kmPerMm / 2;
-  return { centre: at(c, edge === 'top' ? c - h / 2 + half : c + h / 2 - half), sideKm, aspect: sideKm / shortKm };
+  return settle(at(c, edge === 'top' ? c - h / 2 + half : c + h / 2 - half), sideKm, sideKm / shortKm, [c, c - (sign * h) / 2], [0, (-sign * shortKm) / 2]);
+}
+
+/**
+ * The centre of a print sideKm across, turned to bearing, that has the ground
+ * at spot lying [u, v] km right and up of it on the model: the one nearest
+ * latitude nearLat, or null when there is none within 85 degrees.
+ */
+function centreKeeping(spot, [u, v], bearing, sideKm, nearLat) {
+  const s = Math.sin(bearing * RAD), c = Math.cos(bearing * RAD);
+  const e = u * c + v * s, n = v * c - u * s, d = Math.hypot(e, n);
+  if (!isProjected(sideKm)) {
+    const lat = spot.lat - n / kmPerDegree(0).lat;
+    return Math.abs(lat) <= 85 ? { lat, lon: spot.lon - e / kmPerDegree(lat).lon } : null;
+  }
+  // On the sphere spot is an angle arc from the centre towards e, n, so with the centre's latitude p,
+  // sin(spot.lat) = cos(arc) sin(p) + sin(arc) (n / d) cos(p) = size x sin(p + lead).
+  const arc = 2 * Math.asin(Math.min(1, d / (2 * EARTH_KM)));
+  const a = Math.cos(arc), b = (Math.sin(arc) * n) / d, size = Math.hypot(a, b), lead = Math.atan2(b, a);
+  const sinSpot = Math.sin(spot.lat * RAD), up = Math.asin(sinSpot / size);
+  if (Number.isNaN(up)) return null;
+  const lats = [up - lead, Math.PI - up - lead].map((p) => Math.atan2(Math.sin(p), Math.cos(p)) / RAD).filter((lat) => Math.abs(lat) <= 85);
+  if (!lats.length) return null;
+  const lat = lats.reduce((x, y) => (Math.abs(y - nearLat) < Math.abs(x - nearLat) ? y : x));
+  const turn = Math.atan2((Math.sin(arc) * e * Math.cos(lat * RAD)) / d, a - Math.sin(lat * RAD) * sinSpot) / RAD;
+  return { lat, lon: spot.lon - turn };
 }
 
 /**
@@ -1059,19 +1092,25 @@ export function defaultStretch(sideKm) {
   return isProjected(sideKm) ? suggestStretch(CONTINENT_RELIEF_M, sideKm) : null;
 }
 
+/** The height stretch Print starts at. */
+export const DEFAULT_STRETCH = 1.5;
+
 /**
- * The height stretch when a print goes from fromKm across to toKm: raised to
- * defaultStretch when it passes FLAT_MAX_KM, kept on the default while it
- * grows or shrinks past it, and put back when it comes under again. A stretch
- * set by hand, or already higher, is left alone. was is the stretch to go back
- * to (null when there is none). Returns { stretch, was }.
+ * The height stretch when a print becomes sideKm across. One set by hand (own)
+ * is never changed. Otherwise it is defaultStretch past FLAT_MAX_KM, and goes
+ * back to was, the stretch that default took the place of, when the print
+ * comes under again. Returns { stretch, own, was }, was null with none to go back to.
  */
-export function stretchForSide({ stretch, was = null }, fromKm, toKm) {
-  const from = defaultStretch(fromKm), to = defaultStretch(toKm);
-  if (from == null && to == null) return { stretch, was: null };
-  if (from == null) return stretch >= to ? { stretch, was: null } : { stretch: to, was: stretch };
-  if (was == null || stretch !== from) return { stretch, was: null };
-  return to == null ? { stretch: was, was: null } : { stretch: to, was };
+export function stretchForSide({ stretch, own, was = null }, sideKm) {
+  if (own) return { stretch, own, was: null };
+  const big = defaultStretch(sideKm);
+  return big == null ? { stretch: was ?? stretch, own, was: null } : { stretch: big, own, was: was ?? stretch };
+}
+
+/** A saved print's stretch as stretchForSide keeps it: set by hand, unless it is the one its size starts at. */
+export function stretchFromFile(stretch, sideKm) {
+  const big = defaultStretch(sideKm);
+  return stretch === (big ?? DEFAULT_STRETCH) ? { stretch, own: false, was: big && DEFAULT_STRETCH } : { stretch, own: true, was: null };
 }
 
 /**
@@ -1115,17 +1154,29 @@ export function gridCells(widthMm, pitchMm) {
 }
 
 /**
+ * Ground size (m) of a zoom-z pixel on a print: at its centre, or, on a
+ * projected one (frames its pieces'), where it is widest, nearest the equator.
+ * A pixel at a pole is tiny, and says nothing of those far from it.
+ */
+export function printPixelMetres(center, z, frames = []) {
+  if (!frames[0]?.projected) return pixelMetres(center.lat, z);
+  const south = Math.min(...frames.map((f) => f.bounds.south)), north = Math.max(...frames.map((f) => f.bounds.north));
+  return pixelMetres(south <= 0 && north >= 0 ? 0 : Math.min(Math.abs(south), Math.abs(north)), z);
+}
+
+/**
  * The zoom whose pixels are at least as fine as the model's grid, within a
  * tile budget. A 626-point grid needs up to 64 tiles, so the budget leaves room.
  * frames, for a projected print, are its pieces' own frames: their tiles are
  * counted from the ground they really cover, and the zoom may go below 3, as a
  * tile much finer than the grid would be read here and there, not as a whole.
+ * Its pixels are sized where they are widest on the print (printPixelMetres).
  */
 export function printZoom(center, sideKm, cells, maxTiles = 100, frames = []) {
   const want = (sideKm * 1000) / cells;
   if (frames[0]?.projected) {
     let z = 0;
-    while (z < 14 && pixelMetres(center.lat, z + 1) >= want * 0.5) z++;
+    while (z < 14 && printPixelMetres(center, z + 1, frames) >= want * 0.5) z++;
     const most = () => Math.max(...frames.map((f) => pixelTiles(gridPixels(f, Math.min(cells, 100), z), z).length));
     while (z > 0 && most() > maxTiles) z--;
     return z;
@@ -1729,6 +1780,7 @@ export function pieceLine(piece, { cols = 1, rows = 1 }) {
 function infoLines(centre, set) {
   const deg = (v, pos, neg) => `${Math.abs(v).toFixed(4)}°${v >= 0 ? pos : neg}`;
   const shape = set.shape || 'square';
+  if (isProjected(set.sideKm)) set = { ...set, sideKm: +set.sideKm.toFixed(2) }; // a size typed in miles
   const ground = shape === 'square' ? `${set.sideKm} × ${+((set.sideKm * (set.rows ?? 1)) / (set.cols ?? 1)).toFixed(2)} KM`
     : shape === 'rectangle' ? `${set.sideKm} × ${+(set.sideKm / set.aspect).toFixed(2)} KM`
       : `${set.sideKm} KM ${shape.toUpperCase()}`;
@@ -4570,15 +4622,51 @@ export function waterKm2({ rings }) {
 export function kmlWaterPoints(waters, heights, n, widthMm, frame) {
   const out = [];
   waters.forEach(({ rings, levelMm }, water) => {
-    if (!levelMm) return;
-    // a ring that reaches a projected print's far side can't be drawn round its edge of the world, so it is left out
-    const near = rings.filter((ring) => !ring.some(([lon, lat]) => onFarSide(frame, lon, lat)));
-    out.push({ water, levelMm, points: waterPoints({ elements: [{ rings: near }] }, heights, n, widthMm, frame) });
+    if (levelMm) out.push({ water, levelMm, points: waterPoints({ elements: [{ rings }] }, heights, n, widthMm, frame) });
   });
   return out;
 }
 
 // ---------- lakes and wide rivers ----------
+
+/**
+ * Whether a lon/lat is inside a set of rings ([lon, lat] points), as a function
+ * of (lon, lat): even-odd over them all, so an island is out, their sides
+ * straight in degrees as on a flat map. A side over 180 degrees of longitude
+ * goes the short way, over the antimeridian, except one of a whole 360, which
+ * is the edge of a box round the world. A ring round a pole takes in the pole
+ * it lies nearer.
+ */
+export function lonLatFill(rings) {
+  const bands = Array.from({ length: 181 }, () => []); // the sides that cross each degree of latitude
+  const side = ([x0, y0], [x1, y1]) => {
+    if (y0 === y1) return;
+    for (let b = Math.floor(Math.min(y0, y1)) + 90; b <= Math.floor(Math.max(y0, y1)) + 90; b++) bands[b]?.push([x0, y0, x1, y1]);
+  };
+  for (const ring of rings) {
+    const run = [ring[0]];
+    for (let k = 1; k <= ring.length; k++) {
+      const [lon, lat] = ring[k % ring.length], d = lon - ring[k - 1][0];
+      run.push([run.at(-1)[0] + (Math.abs(d) > 180 && Math.abs(d) < 360 ? d - 360 * Math.sign(d) : d), lat]);
+    }
+    const [first, last] = [run[0], run.at(-1)];
+    if (Math.abs(last[0] - first[0]) > 1) {
+      const pole = ring.reduce((s, p) => s + p[1], 0) < 0 ? -90 : 90;
+      run.push([last[0], pole], [first[0], pole], first);
+    }
+    for (let k = 1; k < run.length; k++) side(run[k - 1], run[k]);
+  }
+  return (lon, lat) => {
+    const x = ((((lon + 180) % 360) + 360) % 360) - 180;
+    let inside = false;
+    for (const [x0, y0, x1, y1] of bands[Math.floor(lat) + 90]) {
+      if ((y0 <= lat) === (y1 <= lat)) continue;
+      const cross = x0 + ((lat - y0) * (x1 - x0)) / (y1 - y0);
+      for (const turn of [-360, 0, 360]) if (cross > x + turn) inside = !inside;
+    }
+    return inside;
+  };
+}
 
 /** Lakes and rivers come from OpenStreetMap only on prints this size across or smaller, as roads do. */
 export const WATER_MAX_KM = 50;
@@ -4667,13 +4755,24 @@ export function waterByCell(osm, cells, z) {
  * The water on an n x n grid (row 0 along the model's top), as a Uint8Array
  * with a 1 for each point inside a water area of osm (from waterByCell) and
  * above sea level: water at or under it is the sea's, cut flat already.
- * frame places the lon/lat rings on the model. Patches smaller than
+ * frame places the lon/lat rings on the model; on a projected print, where a
+ * ring can run round the far side of the world, each point is looked up in the
+ * rings instead (lonLatFill). Patches smaller than
  * minMm2 are left out.
  */
 export function waterPoints(osm, heights, n, widthMm, frame, minMm2 = WATER_MIN_MM2) {
   const step = widthMm / (n - 1);
   const water = new Uint8Array(n * n);
   for (const el of osm.elements || []) {
+    if (frame.projected) {
+      const wet = lonLatFill(el.rings || []);
+      for (let k = 0; k < n * n; k++) {
+        if (water[k] || !(heights[k] > 0)) continue;
+        const { lon, lat } = frame.toLonLat((k % n) * step, (n - 1 - Math.floor(k / n)) * step);
+        if (wet(lon, lat)) water[k] = 1;
+      }
+      continue;
+    }
     // Every ring's crossings of each row together, filled in pairs: even-odd, so an island stays land.
     const rows = new Map();
     for (const ring of el.rings || []) {
