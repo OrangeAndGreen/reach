@@ -11,20 +11,22 @@ when the sun reaches it. Four tools on one map:
   with a graph of how far, and how much ground, each extra hour buys. **Find
   the high ground** then reads the tallest point inside each band. **Download
   KML** saves the bands and their placemarks for Google Earth.
-- **Print**: a piece of real terrain (100 m to 500 km across) as a closed binary
+- **Print**: a piece of real terrain (50 m to 10,000 km across) as a closed binary
   STL for the slicer. It can be a square, a rectangle (3:2 to 5:1), a circle, a
   hexagon, a triangle or a five-pointed star, turned up to 90° either way so its
   top faces any bearing: a 4 km by 0.8 km rectangle turned to 29° lines up with
   Central Park. On the map, drag the centre dot to move it or the outline to
   resize it: the shape grows about its centre, a rectangle's side moves alone,
-  and sizes snap to 10 m, 100 m or 1 km as they grow. A Candidates menu under the search holds places worth printing (land, sea floor and buildings, from `PRINT_CANDIDATES` in `core.js`), each at the size it suits: picking one sets the centre and size, the sea floor to full depth for a sea candidate, buildings for a buildings one, and the height stretch where the place has one it prints best at (Fuji and Everest at ×1). On prints of 2 km or less across it can raise the buildings
+  and sizes snap to 10 m, 100 m or 1 km as they grow. A Candidates menu under the search holds places worth printing (the contiguous United States and Africa, land, sea floor and buildings, from `PRINT_CANDIDATES` in `core.js`), each at the size it suits: picking one sets the centre and size, the sea floor to full depth for a sea candidate, buildings for a buildings one, and the height stretch where the place has one it prints best at (Fuji and Everest at ×1). On prints of 2 km or less across it can raise the buildings
   from OpenStreetMap too, and on prints of 50 km or less the main roads and the lakes and rivers, and on prints of 25 km or less the secondary roads as well if you ask for them. Each road class (motorway, trunk, primary, secondary) and each kind of water (lakes, wide rivers, narrow rivers) has its own level, typed in mm on the model: positive raises it, negative sinks it, 0 leaves it out (up to 10 mm either way). By default roads are raised 1.2, 0.8, 0.4 and 0.4 mm and water is sunk 0.6 mm. Each road class also has its own width in mm on the model, typed beside its level (0.2 to 5 mm; 1.6, 1.2, 0.8 and 0.6 by default, from `ROAD_CLASSES`), so the narrowest line the road width test prints clean can be used without a code change; on a print small enough for the real road to be wider, the real width still wins. A saved KML keeps the widths, and one from before them opens at the defaults. Tracks of your own (a hike, a ride, a route drawn in Google Earth) come in from KML files, one or several at a time, and each sits in a list with its own level in mm, typed the same way (0.8 at first) and a button to take it off the model; they show on the map in red, dashed when left out, and are remembered between visits. The same import reads a KML's polygons as water of your own, to fill gaps in OpenStreetMap's (a harbour channel, a pond it lacks): each sinks flat as a lake does, 0.6 mm at first, with its own level, and shows on the map in blue. Where a raised road or track crosses sunk water it is a bridge: its deck runs straight from bank to bank, 0.6 mm thick and open underneath so the water shows, standing on 1 mm piers at most 20 mm apart on a long crossing (a guess at what prints without support, not yet measured: Download bridge test gives a small print of 10, 15, 20, 25 and 30 mm spans side by side, counted by one to five dots, with the same deck and piers, to measure it; `node scripts/bridge-ladder.mjs` writes the same STL to `output/`). How narrow a road prints clean isn't measured either: Download road width test gives a small print of one raised line for each road class, at its width (0.6, 0.8, 1.2 and 1.6 mm) and its default level, narrowest first and counted by one to four dots, to measure it; `node scripts/road-ladder.mjs` writes the same STL to `output/`. Choose the model width (the shape's width across), the detail, a height stretch and
   the base thickness, and whether the sea floor comes too (down to 50 m, 200 m,
   1,000 m or all the way, with its own depth stretch), and whether to mark the
   shoreline with a ridge or a groove, its level typed in mm (positive a ridge that high, negative a groove that deep) to paint or just to see the coast by. It can also cut a label 0.6 mm up into the underside, mirrored so it reads when you turn the print over: the centre's coordinates, the ground covered and the height stretch (and the depth stretch, when the sea floor has its own), under an arrow pointing north, with up to three lines of your own text between the arrow and them, or your text alone. It can also cut a notch to balance the print on a pencil point: a cone up into the underside under the centre of mass, its walls 30° from upright so it prints without support, found for the infill you'll print at (the walls and skins weigh more than the infill) and cut up past the centre of mass, 2 mm where the model is thick enough, so the print hangs level from the point, always leaving 1.2 mm over it; a label moves aside to clear it. Invert makes it a stamp to press into snow or sand instead: the heights turned upside down and the whole model mirrored left to right, so pressed face down it leaves the real ground the right way round, with a flat back to hold or glue a handle to (the label reads from there); raised roads, tracks, marks and buildings are cut in as grooves and pits so they stand up in the impression, and a stamp has no bins, hole marks or balance notch. The corners are rounded, 5 mm by default (or 10 mm, or square), so a wide slab is slower to lift off the bed: a square's ground is squeezed into the curve, another shape's is cut off along it, and a star rounds only its points. A preview you can turn shows the model, beside its real
   dimensions and scale. Beside the height stretch it suggests one for the ground,
   which grows with the square root of how flat it is (Mt Washington's 20 km
-  ×1.5, Boston's ×6, at most ×20), with a button to use it. The default is the 20 km around Mt Washington:
+  ×1.5, Boston's ×6, at most ×20), with a button to use it. A print over 500 km across starts stretched instead,
+  in step with its size, so a 4,000 m range stands about 4% of the model's width: ×45 for the contiguous
+  United States, ×80 for Africa. A stretch you set yourself, at any size, is never changed for you. The default is the 20 km around Mt Washington:
   120 × 120 × 17.6 mm at ×1.5. **Download KML** saves the outline for Google
   Earth along with every setting (centre, size, width, detail, stretch, base, sea floor, shoreline, label and its text, corners, shape, turn, each track printed, as its own line with its level, each area of water, as its own polygons with its level, each bin, as a pin at its centre with its ring or grid, and each mark, as a point of its own with its marker, size, level and label)
   and what came of them (tile zoom, metres per pixel, lowest and highest point,
@@ -262,6 +264,17 @@ ES modules, which is why it needs the little server rather than file://.
 - OSRM times are free-flow with no traffic or stops, and its car speeds are
   conservative. Boston's 12-hour line lands short of where a real day's drive
   ends.
+
+- **Prints over 500 km** are laid out on Lambert azimuthal equal-area about
+  their centre (`laea` in `core.js`), so every part has its true share of the
+  ground; up to 500 km a print is even in degrees, as it always was. The map's
+  outline bends to match. Two such prints share no edge, so there are no
+  arrows to step one over: split one into pieces instead. Roads, buildings and
+  OpenStreetMap's water keep their own size limits. Peaks read lower than they
+  stand, as a pixel of the tiles is up to 19 km (US) or 39 km (Africa) across
+  on a 120 mm print. Dragging a rectangle's side keeps the middle of the
+  opposite side where it is; its ends swing a little, as the print keeps its turn. Land below sea level is cut flat with the sea, as on any print.
+  `node scripts/continent.mjs` writes both continents' STLs to `output/`.
 
 ## Layout
 

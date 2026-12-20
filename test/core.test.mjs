@@ -324,21 +324,21 @@ test('a side typed by hand reads in any unit, bare numbers in the units on show'
 test('a side typed by hand is refused when it does not read or is out of range', () => {
   for (const text of ['', 'abc', '-3', '3 yd', '1e3', '3 km 2']) assert.equal(core.parseSide(text, 'metric'), null, text);
   assert.equal(core.parseSide('40 m', 'metric'), null);
-  assert.equal(core.parseSide('501', 'metric'), null);
-  assert.equal(core.parseSide('500', 'imperial'), null); // 805 km
+  assert.equal(core.parseSide('10001', 'metric'), null);
+  assert.equal(core.parseSide('6300', 'imperial'), null); // 10,139 km
   assert.equal(core.parseSide('0', 'metric'), null);
-  assert.equal(core.parseSide('500', 'metric').km, 500);
+  assert.equal(core.parseSide('10,000 km', 'metric').km, 10000);
 });
 
-test('stretch stops run from x1 to x50 and take in a saved value', () => {
+test('stretch stops run from x1 to x200 and take in a saved value', () => {
   assert.equal(core.STRETCH_STOPS[0], 1);
-  assert.equal(core.STRETCH_STOPS.at(-1), 50);
+  assert.equal(core.STRETCH_STOPS.at(-1), 200);
   assert.ok(core.STRETCH_STOPS.includes(1.5) && core.STRETCH_STOPS.includes(9.75) && core.STRETCH_STOPS.includes(27.5));
   assert.ok(core.STRETCH_STOPS.every((v, i, a) => i === 0 || v > a[i - 1]));
   assert.equal(core.withStop(core.STRETCH_STOPS, 2), core.STRETCH_STOPS);
   const more = core.withStop(core.STRETCH_STOPS, 12.5);
   assert.equal(more[more.indexOf(12.5) - 1], 12);
-  assert.equal(core.withStop(core.STRETCH_STOPS, 80).at(-1), 80);
+  assert.equal(core.withStop(core.STRETCH_STOPS, 250).at(-1), 250);
 });
 
 test('detail is a pitch, so wider models get more grid points', () => {

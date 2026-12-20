@@ -254,7 +254,7 @@ test('a dragged size snaps to 10 m, 100 m or 1 km, within the sizes a print take
   assert.equal(core.snapSideKm(3.46), 3.5);
   assert.equal(core.snapSideKm(27.4), 27);
   assert.equal(core.snapSideKm(0.01), core.SIDE_MIN_KM);
-  assert.equal(core.snapSideKm(900), core.SIDE_MAX_KM);
+  assert.equal(core.snapSideKm(12000), core.SIDE_MAX_KM);
 });
 
 test('dragging the outline grows the shape about its centre', () => {

@@ -331,19 +331,19 @@ async function keepTile(key, blob) {
   keptTimer = setTimeout(showKept, 1000); // once a run of tiles settles, not for each
 }
 
-/** Elevations of one tile as a Float32Array of 256 x 256 metres. */
-function elevationTile(z, x, y) {
-  const key = `${z}/${x}/${y}`;
+/** Elevations of one tile as a Float32Array of 256 x 256 metres, despiked as a coarse one if asked (core.keepsIslands). */
+function elevationTile(z, x, y, coarse = false) {
+  const tile = `${z}/${x}/${y}`, key = coarse ? `${tile} coarse` : tile;
   if (!tileCache.has(key)) {
     const p = (async () => {
-      const bmp = await createImageBitmap(await tileBlob(key));
+      const bmp = await createImageBitmap(await tileBlob(tile));
       const canvas = new OffscreenCanvas(256, 256);
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
       ctx.drawImage(bmp, 0, 0);
       const px = ctx.getImageData(0, 0, 256, 256).data;
       const out = new Float32Array(256 * 256);
       for (let k = 0; k < out.length; k++) out[k] = core.terrariumElevation(px[k * 4], px[k * 4 + 1], px[k * 4 + 2]);
-      return core.despike(out);
+      return core.despike(out, 256, coarse);
     })();
     p.catch(() => tileCache.delete(key));
     tileCache.set(key, p);
@@ -946,7 +946,7 @@ function printOutline(set, centre) {
   set = wholeShape(set);
   const frame = core.printFrame(centre, set.sideKm, set.widthMm, set.bearing);
   const { ring } = core.shapeOutline(set.shape, set.widthMm, { aspect: set.aspect, cornerMm: set.shape === 'square' ? 0 : set.cornerMm });
-  return ring.map(([x, y]) => { const p = frame.toLonLat(x, y); return [p.lat, p.lon]; });
+  return core.ringLonLat(frame, ring).map((p) => [p.lat, p.lon]);
 }
 
 function drawPrintSquare(fit) {
@@ -965,10 +965,10 @@ function drawPrintSquare(fit) {
   // The lines between pieces, thin, so the set still reads as one print.
   if (set.cols * set.rows > 1) {
     const plan = core.piecePlan(centre, set), w = set.widthMm;
-    const at = (x, y) => { const p = plan.frame.toLonLat(x, y); return [p.lat, p.lon]; };
+    const at = (...ends) => core.lineLonLat(plan.frame, ...ends).map((p) => [p.lat, p.lon]);
     const lines = [];
-    for (let c = 1; c < set.cols; c++) lines.push([at(c * w, plan.bottomMm), at(c * w, plan.bottomMm + plan.downMm)]);
-    for (let r = 1; r < set.rows; r++) lines.push([at(0, plan.bottomMm + r * w), at(plan.acrossMm, plan.bottomMm + r * w)]);
+    for (let c = 1; c < set.cols; c++) lines.push(at([c * w, plan.bottomMm], [c * w, plan.bottomMm + plan.downMm]));
+    for (let r = 1; r < set.rows; r++) lines.push(at([0, plan.bottomMm + r * w], [plan.acrossMm, plan.bottomMm + r * w]));
     L.polyline(lines, { color: cssVar('--accent'), weight: 1.5, dashArray: '5 5', interactive: false }).addTo(printLayer);
   }
   // Every imported track and area of water, printed or left out, so it's plain where each lies against the print.
@@ -992,7 +992,8 @@ function drawPrintSquare(fit) {
   dot.getElement().addEventListener('pointerdown', (e) => startDrag(e, true));
   // the marks over the centre's grip, so a mark just added at the centre can be dragged off it
   drawMarks(set, centre);
-  if (!drag && (set.shape === 'square' || set.shape === 'rectangle')) drawStepArrows(wholeShape(set), centre);
+  // two projected prints share no side, so there is no stepping one over: split the print into pieces instead
+  if (!drag && !core.isProjected(set.sideKm) && (set.shape === 'square' || set.shape === 'rectangle')) drawStepArrows(wholeShape(set), centre);
   if (fit) map.fitBounds(rect.getBounds().pad(0.6));
 }
 
@@ -1087,7 +1088,7 @@ function endDrag() {
   const set = printSettings();
   if (now.sideKm && now.sideKm !== set.sideKm) {
     addSide(now.sideKm, null, true);
-    lastSide = $('print-side').value;
+    sideTaken();
     $('print-side-field').hidden = true;
     showBuildingControls();
   }
@@ -1284,49 +1285,24 @@ function addAspect(aspect) {
   el.value = option.value;
 }
 
-/** Elevation at fractional global pixel coordinates, bilinear across tile edges. */
-function sampler(tiles, z) {
-  const n = 2 ** z;
-  const get = (gx, gy) => {
-    const tx = Math.floor(gx / 256), ty = Math.floor(gy / 256);
-    const t = tiles.get(`${z}/${((tx % n) + n) % n}/${ty}`);
-    if (!t) return 0;
-    return t[(gy - ty * 256) * 256 + (gx - tx * 256)];
-  };
-  return (fx, fy) => {
-    const x0 = Math.floor(fx - 0.5), y0 = Math.floor(fy - 0.5);
-    const tx = fx - 0.5 - x0, ty = fy - 0.5 - y0;
-    return get(x0, y0) * (1 - tx) * (1 - ty) + get(x0 + 1, y0) * tx * (1 - ty) +
-      get(x0, y0 + 1) * (1 - tx) * ty + get(x0 + 1, y0 + 1) * tx * ty;
-  };
-}
-
 /**
  * The print square's n x n grid of heights (row 0 along the model's top,
  * north unless it is turned), sampled from the zoom-z tiles at frame's points.
- * centre and set.sideKm say which tiles to read. Returns null when a newer
- * build has started meanwhile.
+ * centre and set.sideKm say which tiles to read, or, on a projected print,
+ * the points themselves. Returns null when a newer build has started meanwhile.
  */
 async function readPrintGrid(frame, centre, set, z, run, what) {
-  const list = core.tilesForRadius(centre, set.sideKm * 0.71, z);
+  const pixels = core.gridPixels(frame, set.cells, z, set.widthMm);
+  const list = frame.projected ? core.pixelTiles(pixels, z) : core.tilesForRadius(centre, set.sideKm * 0.71, z);
   const tiles = new Map();
   let done = 0;
   await Promise.all(list.map(async (t) => {
-    tiles.set(`${t.z}/${t.x}/${t.y}`, await elevationTile(t.z, t.x, t.y));
+    tiles.set(`${t.z}/${t.x}/${t.y}`, await elevationTile(t.z, t.x, t.y, core.keepsIslands(frame, z)));
     if (run === modelRun) progress('print', `Reading the ${what}: tile ${++done} of ${list.length}`, done / list.length);
   }));
   if (run !== modelRun) return null;
-  const at = sampler(tiles, z);
-  const n = set.cells, step = set.widthMm / (n - 1);
-  const heights = new Array(n * n);
-  for (let j = 0; j < n; j++) {
-    for (let i = 0; i < n; i++) {
-      const { lon, lat } = frame.toLonLat(i * step, (n - 1 - j) * step);
-      const p = core.lonLatToTile(lon, lat, z);
-      heights[j * n + i] = at(p.x * 256, p.y * 256);
-    }
-  }
-  return heights;
+  const at = core.pixelSampler(tiles, z);
+  return Array.from(pixels.xs, (x, k) => at(x, pixels.ys[k]));
 }
 
 const osmCache = new Map();
@@ -1412,8 +1388,9 @@ async function buildModel() {
     const pieceSet = { ...set, sideKm: plan.pieceKm };
     const n = set.cells;
     // One zoom for every piece, so the side two pieces share is read alike.
-    const z = core.printZoom(centre, pieceSet.sideKm, n);
-    const pixel = core.pixelMetres(centre.lat, z);
+    const z = core.printZoom(centre, pieceSet.sideKm, n, undefined, plan.pieces.map((p) => p.frame));
+    const frames = plan.pieces.map((p) => p.frame);
+    const pixel = core.printPixelMetres(centre, z, frames);
     // Past zoom 10 the tiles have no sea floor, so it comes from zoom 10, under the detailed land.
     const seaZoom = set.seaFloorM > 0 ? Math.min(z, core.SEA_FLOOR_ZOOM) : null;
     // A square keeps the whole grid and its own rounded corners; any other shape is cut from the grid.
@@ -1691,7 +1668,7 @@ async function buildModel() {
       return { name: piece.name, col: piece.col, row: piece.row, corners: piece.corners, stl, top, outline, scaled, set: pieceSet, ceilMm, buildings, roads, water, tracks, shore, label, balance, bins: binned, marks: marked };
     });
     state.model = {
-      set, centre, plan, pieces, zoom: z, pixel, seaZoom, seaPixel: seaZoom == null ? null : core.pixelMetres(centre.lat, seaZoom),
+      set, centre, plan, pieces, zoom: z, pixel, seaZoom, seaPixel: seaZoom == null ? null : core.printPixelMetres(centre, seaZoom, frames),
       lowM, highM: Math.max(...pieces.map((p) => p.scaled.highM)), reliefMm: Math.max(...pieces.map((p) => p.scaled.reliefMm)),
       buildings: sumBuildings(pieces),
       roads: sumRoads(pieces),
@@ -1722,10 +1699,11 @@ async function buildModel() {
       : set.shape === 'square' && !set.bearing && !split
         ? ` The square is even in latitude and longitude, so on the ground its ${pole} edge is ${Math.round(skew * 100)}% shorter than its ${equator} edge, and the print stretches it to match.`
         : ` The print is even in latitude and longitude, so on the ground its ${pole}ern part is up to ${Math.round(skew * 100)}% narrower east to west than its ${equator}ern part, and the print stretches it to match.`;
+    const laid = plan.frame.projected ? ' Laid out on an equal-area projection about its centre, so every part of it has its true share of the ground.' : '';
     const grid = split
       ? `sampled on ${pieces.length} pieces of ${n} × ${n}, each with its base under ${core.formatHeight(lowM, state.units)}, the lowest point of the set, so their sides meet.`
       : `sampled on a ${n} × ${n} grid.`;
-    status('print', `Terrain read at ${Math.round(pixel)} m per pixel${sea} and ${grid}${smooth}${skewed}${lifted}${missed}`, Boolean(missed));
+    status('print', `Terrain read at ${plan.frame.projected ? 'up to ' : ''}${Math.round(pixel)} m per pixel${sea} and ${grid}${smooth}${skewed}${laid}${lifted}${missed}`, Boolean(missed));
     $('print-stl').disabled = false;
     $('print-kml').disabled = false;
   } catch (err) {
@@ -1849,8 +1827,17 @@ $('print-view').addEventListener('change', showModel);
 $('print-run').addEventListener('click', buildModel);
 // "Your own…" opens a box for a side typed by hand, which joins the list in order.
 let lastSide = $('print-side').value;
-function sideChanged() {
+let stretchOwn = false; // whether the height stretch was set by hand, so a size never changes it
+let stretchWas = null; // the stretch to go back to when a continent's default has taken its place
+/** Takes note of the size now chosen, and moves a height stretch not set by hand to a continent's default, or back from it. */
+function sideTaken() {
+  const next = core.stretchForSide({ stretch: stretch(), own: stretchOwn, was: stretchWas }, Number($('print-side').value));
+  stretchWas = next.was;
+  if (next.stretch !== stretch()) setStretch(next.stretch);
   lastSide = $('print-side').value;
+}
+function sideChanged() {
+  sideTaken();
   $('print-fit-hint').hidden = true;
   drawPrintSquare(true);
   showBuildingControls();
@@ -1897,7 +1884,7 @@ $('print-side-own').addEventListener('change', () => {
   addSide(side.km, side.label);
   sideChanged();
 });
-// The slider moves through stops, so x1-x10 keeps its quarter steps beside x50.
+// The slider moves through stops, so x1-x10 keeps its quarter steps beside x200.
 let stretchStops = core.STRETCH_STOPS;
 $('print-exag').max = String(stretchStops.length - 1);
 function stretch() { return stretchStops[Number($('print-exag').value)]; }
@@ -1907,7 +1894,7 @@ function setStretch(value) {
   $('print-exag').value = String(stretchStops.indexOf(value));
   $('print-exag-value').textContent = `× ${value}`;
 }
-$('print-exag').addEventListener('input', () => { $('print-exag-value').textContent = `× ${stretch()}`; });
+$('print-exag').addEventListener('input', () => { stretchOwn = true; $('print-exag-value').textContent = `× ${stretch()}`; });
 $('print-exag').addEventListener('change', buildModel);
 for (const id of ['print-pitch', 'print-base', 'print-default']) $(id).addEventListener('change', buildModel);
 
@@ -1990,7 +1977,7 @@ for (const id of ['print-shape', 'print-aspect', 'print-pieces']) $(id).addEvent
 $('print-turn').addEventListener('input', () => { showShapeControls(); drawPrintSquare(false); });
 $('print-turn').addEventListener('change', buildModel);
 showShapeControls();
-setStretch(1.5);
+setStretch(core.DEFAULT_STRETCH);
 function showSeaControls() {
   const on = Number($('print-sea').value) > 0;
   $('print-depth-field').hidden = !on;
@@ -2119,7 +2106,7 @@ $('print-track-fit').addEventListener('click', () => {
   });
   if (!fit) return;
   addSide(fit.sideKm, null, true);
-  lastSide = $('print-side').value;
+  sideTaken();
   $('print-side-field').hidden = true;
   $('print-side-hint').hidden = true;
   showBuildingControls();
@@ -2747,6 +2734,7 @@ function suggestText({ set, lowM, highM }) {
 $('print-table').addEventListener('click', (e) => {
   const value = Number(e.target.closest('button.suggest')?.dataset.stretch);
   if (!value) return;
+  stretchOwn = true;
   setStretch(value);
   buildModel();
 });
@@ -2895,6 +2883,22 @@ function choose(id, value, label) {
   el.value = [...el.options].find((o) => Number(o.value) === value).value;
 }
 
+/** A w x h canvas, each pixel the one of tctx's canvas that where(px, py) says; past the tiles' edge stays clear. */
+function bentMap(tctx, w, h, where) {
+  const { width, height } = tctx.canvas;
+  const from = new Uint32Array(tctx.getImageData(0, 0, width, height).data.buffer);
+  const image = new ImageData(w, h), to = new Uint32Array(image.data.buffer);
+  for (let py = 0; py < h; py++) {
+    for (let px = 0; px < w; px++) {
+      const [x, y] = where(px, py).map(Math.floor);
+      if (x >= 0 && y >= 0 && x < width && y < height) to[py * w + px] = from[y * width + x];
+    }
+  }
+  const out = new OffscreenCanvas(w, h);
+  out.getContext('2d').putImageData(image, 0, 0);
+  return out;
+}
+
 /**
  * The map layer on show, cropped to the print, as a PNG: tiles fetched at the
  * most detailed zoom that keeps the print within 2,048 px. A turned print's
@@ -2907,13 +2911,14 @@ $('print-map').addEventListener('click', async () => {
   // A set of pieces is one image of the whole set, from the frame its pieces share.
   const plan = core.piecePlan(state.print, set), frame = plan.frame;
   const lowY = plan.bottomMm, highY = plan.bottomMm + plan.downMm, W = plan.acrossMm;
-  const b = core.lonLatBounds([[0, lowY], [W, lowY], [W, highY], [0, highY]].map(([x, y]) => frame.toLonLat(x, y)));
+  const b = frame.projected ? core.projectedBounds(frame, 0, lowY, W, highY)
+    : core.lonLatBounds([[0, lowY], [W, lowY], [W, highY], [0, highY]].map(([x, y]) => frame.toLonLat(x, y)));
   const z = core.mapImageZoom(b, layer.options.maxZoom);
   const box = core.pixelBox(b, z);
   $('print-map').disabled = true;
   try {
     const tiles = new OffscreenCanvas(Math.round(box.width), Math.round(box.height));
-    const tctx = tiles.getContext('2d');
+    const tctx = tiles.getContext('2d', { willReadFrequently: Boolean(frame.projected) });
     let done = 0;
     await Promise.all(box.tiles.map((t, k) => limited(async () => {
       const url = L.Util.template(layer._url, { s: 'abc'[k % 3], z: t.z, x: t.x, y: t.y });
@@ -2925,7 +2930,9 @@ $('print-map').addEventListener('click', async () => {
     // Where the model's corners fall among the tiles: its top left, top right and bottom left.
     const at = (x, y) => { const g = frame.toLonLat(x, y), p = core.lonLatToTile(g.lon, g.lat, z); return [p.x * 256 - box.left, p.y * 256 - box.top]; };
     const [o, u, v] = [at(0, highY), at(W, highY), at(0, lowY)];
-    const w = Math.round(Math.hypot(u[0] - o[0], u[1] - o[1])), h = Math.round(Math.hypot(v[0] - o[0], v[1] - o[1]));
+    // a projected print is bent on the tiles, so its image is as wide as they are and each of its pixels is looked up
+    const w = Math.round(frame.projected ? tiles.width : Math.hypot(u[0] - o[0], u[1] - o[1]));
+    const h = Math.round(frame.projected ? (w * plan.downMm) / W : Math.hypot(v[0] - o[0], v[1] - o[1]));
     const canvas = new OffscreenCanvas(w, h);
     const ctx = canvas.getContext('2d');
     ctx.save();
@@ -2936,9 +2943,13 @@ $('print-map').addEventListener('click', async () => {
       ctx.closePath();
       ctx.clip();
     }
-    // The image's pixels to the tiles' is the turn; drawing the tiles takes its inverse.
-    ctx.setTransform(new DOMMatrix([(u[0] - o[0]) / w, (u[1] - o[1]) / w, (v[0] - o[0]) / h, (v[1] - o[1]) / h, o[0], o[1]]).inverse());
-    ctx.drawImage(tiles, 0, 0);
+    if (frame.projected) {
+      ctx.drawImage(bentMap(tctx, w, h, (px, py) => at(((px + 0.5) / w) * W, highY - ((py + 0.5) / h) * plan.downMm)), 0, 0);
+    } else {
+      // The image's pixels to the tiles' is the turn; drawing the tiles takes its inverse.
+      ctx.setTransform(new DOMMatrix([(u[0] - o[0]) / w, (u[1] - o[1]) / w, (v[0] - o[0]) / h, (v[1] - o[1]) / h, o[0], o[1]]).inverse());
+      ctx.drawImage(tiles, 0, 0);
+    }
     ctx.restore();
     // A set of pieces shows where it splits, dashed like the outline's seams on the map.
     if (plan.pieces.length > 1) {
@@ -2995,6 +3006,7 @@ $('print-file').addEventListener('change', async () => {
   choose('print-pitch', pitch, `${set.cells} × ${set.cells}, from the file`);
   choose('print-base', set.baseMm, `${set.baseMm} mm`);
   setStretch(set.exaggeration);
+  ({ own: stretchOwn, was: stretchWas } = core.stretchFromFile(set.exaggeration, set.sideKm));
   choose('print-sea', set.seaFloorM, `Down to ${core.formatHeight(set.seaFloorM, state.units)}`);
   const depth = $('print-depth');
   if (set.depthStretch > Number(depth.max)) depth.max = String(set.depthStretch);
@@ -3065,7 +3077,7 @@ $('print-candidate').addEventListener('change', () => {
   if (!candidate) return;
   const c = core.candidateSettings(candidate);
   addSide(c.sideKm);
-  lastSide = $('print-side').value;
+  sideTaken();
   $('print-side-field').hidden = !$('print-side').selectedOptions[0].dataset.own;
   $('print-side-hint').hidden = true;
   choose('print-sea', c.seaFloorM, `Down to ${core.formatHeight(c.seaFloorM, state.units)}`);
@@ -3074,7 +3086,11 @@ $('print-candidate').addEventListener('change', () => {
   showBuildingControls();
   showRoadControls();
   showWaterControls();
-  if (c.exaggeration != null) setStretch(c.exaggeration);
+  if (c.exaggeration != null) {
+    setStretch(c.exaggeration);
+    stretchOwn = false; // the place's stretch, not one set by hand
+    stretchWas = null;
+  }
   setPrintCentre(c.centre);
   const extras = [c.seaFloorM && 'the sea floor to full depth', c.buildings && 'buildings', c.exaggeration != null && `stretch × ${c.exaggeration}`].filter(Boolean);
   const hint = $('print-candidate-hint');
