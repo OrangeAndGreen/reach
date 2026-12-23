@@ -1140,6 +1140,13 @@ export function mapImageZoom(bounds, maxZoom, maxPx = 2048) {
   return z;
 }
 
+/** What a print's heights are. The population's are made in density.js. */
+export const SURFACES = { terrain: 'Terrain', population: 'Population density' };
+/** How people per km2 become a height on a population print: density.js's densityShare. */
+export const DENSITY_SCALES = { root: 'Root: cities stand out', log: 'Log: towns show too' };
+/** How far a population print's tallest point stands over empty land at first (mm). */
+export const DENSITY_TALL_MM = 20;
+
 /** The most grid points a side a print takes, whatever its width and detail. */
 export const MAX_CELLS = 1000;
 
@@ -1318,6 +1325,9 @@ export function printKml({ centre, set, model = null, stlFile = '', made = new D
     : frame.projected ? projectedBounds(frame, 0, plan.bottomMm, acrossMm, plan.bottomMm + plan.downMm)
       : lonLatBounds(setRing.map(([x, y]) => frame.toLonLat(x, y)));
   const scale = Math.round((set.sideKm * 1e6) / acrossMm);
+  const people = set.surface === 'population';
+  // kept in the file for going back to terrain
+  const notUsed = people ? ', for terrain, not used here' : '';
   const inputs = [
     ['reachFormat', 'Reach print format', PRINT_FORMAT],
     ['centreName', 'Centre', centre.name],
@@ -1328,10 +1338,15 @@ export function printKml({ centre, set, model = null, stlFile = '', made = new D
     ['modelWidthMm', 'Model width (mm)', set.widthMm],
     ['gridCells', 'Detail (grid points per side)', set.cells],
     ['gridPitchMm', 'Detail (mm between grid points)', set.pitchMm ?? +(set.widthMm / (set.cells - 1)).toFixed(4)],
-    ['heightStretch', 'Height stretch (x)', set.exaggeration],
+    ['heightStretch', `Height stretch (x${notUsed})`, set.exaggeration],
+    ['surface', `Surface (${Object.keys(SURFACES).join(' or ')})`, set.surface ?? 'terrain'],
+    ...(people ? [
+      ['densityScale', `Density to height (${Object.keys(DENSITY_SCALES).join(' or ')})`, set.densityScale],
+      ['densityTallMm', 'Tallest point over empty land (mm)', set.tallMm],
+    ] : []),
     ['baseMm', 'Base under the lowest point (mm)', set.baseMm],
     ['seaFloorM', 'Sea floor down to (m, 0 cuts it at sea level)', set.seaFloorM ?? 0],
-    ['depthStretch', 'Depth stretch (x)', set.depthStretch ?? set.exaggeration],
+    ['depthStretch', `Depth stretch (x${notUsed})`, set.depthStretch ?? set.exaggeration],
     ['shoreMm', 'Shoreline line size (mm, 0 for none)', set.shoreMm ?? 0],
     ['shoreRidge', 'Shoreline as a ridge (1) or a groove (0)', set.shoreRidge ? 1 : 0],
     ['bottomLabel', 'Label cut into the underside (1 yes, 0 no)', set.label ? 1 : 0],
@@ -1364,24 +1379,30 @@ export function printKml({ centre, set, model = null, stlFile = '', made = new D
     ['mapScale', 'Map scale', `1:${scale}`],
     ['mmPerKmAcross', 'Model mm per km across', +(acrossMm / set.sideKm).toFixed(4)],
     ...(frame.projected ? [['projection', 'Projection', 'Lambert azimuthal equal-area about the centre']] : []),
-    ['elevationSource', 'Elevation data', 'Mapzen Terrain Tiles on AWS (Terrarium)'],
+    people ? ['densitySource', 'Population data', 'WorldPop (www.worldpop.org), University of Southampton, population density 2020, CC BY 4.0']
+      : ['elevationSource', 'Elevation data', 'Mapzen Terrain Tiles on AWS (Terrarium)'],
   ];
   if (model) {
     const vertical = 1 / ((acrossMm / (set.sideKm * 1000)) * set.exaggeration);
     derived.push(
-      ['elevationZoom', 'Elevation tile zoom', model.zoom],
-      ['metresPerPixel', 'Elevation detail (m per pixel)', Math.round(model.pixelM)],
+      [people ? 'densityZoom' : 'elevationZoom', `${people ? 'Population' : 'Elevation'} tile zoom`, model.zoom],
+      ['metresPerPixel', `${people ? 'Population' : 'Elevation'} detail (m per pixel)`, Math.round(model.pixelM)],
       ...(model.seaZoom != null ? [
         ['seaFloorZoom', 'Sea floor tile zoom', model.seaZoom],
         ['seaFloorMetresPerPixel', 'Sea floor detail (m per pixel)', Math.round(model.seaPixelM)],
       ] : []),
       ['gridSpacingM', 'Grid spacing (m)', Math.round((set.sideKm * 1000) / cols / (set.cells - 1))],
-      ['lowestM', 'Lowest point (m)', Math.round(model.lowM)],
-      ['highestM', 'Highest point (m)', Math.round(model.highM)],
+      ...(people ? [
+        ['lowestDensity', 'Fewest people per km²', +model.people.low.toPrecision(3)],
+        ['highestDensity', 'Most people per km²', +model.people.high.toPrecision(3)],
+      ] : [
+        ['lowestM', 'Lowest point (m)', Math.round(model.lowM)],
+        ['highestM', 'Highest point (m)', Math.round(model.highM)],
+      ]),
       ['reliefMm', 'Relief on the model (mm)', +model.reliefMm.toFixed(2)],
       ...(model.binRaiseMm ? [['binBaseRaiseMm', 'Base raised for the bins (mm)', +model.binRaiseMm.toFixed(2)]] : []),
       ['modelHeightMm', 'Model height overall (mm)', +(set.baseMm + (model.binRaiseMm || 0) + model.reliefMm).toFixed(2)],
-      ['metresPerMmVertical', 'Metres of ground per mm of model height', +vertical.toFixed(2)],
+      ...(people ? [] : [['metresPerMmVertical', 'Metres of ground per mm of model height', +vertical.toFixed(2)]]),
       ['triangles', 'STL triangles', model.triangles],
     );
     if (model.label?.depthMm) {
@@ -1434,10 +1455,10 @@ export function printKml({ centre, set, model = null, stlFile = '', made = new D
     `      <Data name="${k}"><displayName>${escapeXml(label)}</displayName><value>${escapeXml(v)}</value></Data>`).join('\n');
   const table = (rows) => rows.filter(([k]) => k !== 'reachFormat')
     .map(([, label, v]) => `<tr><td>${escapeXml(label)}</td><td>${escapeXml(v)}</td></tr>`).join('');
-  const shape = set.shape ?? 'square';
+  const shape = set.shape ?? 'square', what = people ? 'population density' : 'terrain';
   const description = split
-    ? `<![CDATA[<p>${set.sideKm} km of terrain across as ${cols} × ${rows} pieces of ${set.widthMm} mm that sit edge to edge. Open this file in Reach's Print tab to build the same STLs.</p>`
-    : `<![CDATA[<p>A ${set.sideKm} km ${shape} of terrain as a ${set.widthMm} mm model. Open this file in Reach's Print tab to build the same STL.</p>`;
+    ? `<![CDATA[<p>${set.sideKm} km of ${what} across as ${cols} × ${rows} pieces of ${set.widthMm} mm that sit edge to edge. Open this file in Reach's Print tab to build the same STLs.</p>`
+    : `<![CDATA[<p>A ${set.sideKm} km ${shape} of ${what} as a ${set.widthMm} mm model. Open this file in Reach's Print tab to build the same STL.</p>`;
   const tables = `<table>${table(inputs)}${table(derived)}</table>]]>`;
   const outline = setRing || shapeOutline(shape, set.widthMm, { aspect: set.aspect, cornerMm: shape === 'square' ? 0 : set.cornerMm }).ring;
   // Google Earth wants longitudes within 180, and draws each side the short way round
@@ -1507,6 +1528,12 @@ const shapeName = (v) => {
   return v;
 };
 
+/** One of the names in list, from a file's value for k, or an Error that says it isn't one. */
+const oneOf = (list, k, v) => {
+  if (!Object.hasOwn(list, v)) throw new Error(`the file's ${k} "${v}" is not one Reach knows`);
+  return v;
+};
+
 const unescapeXml = (s) => s.replace(/&(lt|gt|amp|apos|quot);/g, (_, e) => ({ lt: '<', gt: '>', amp: '&', apos: "'", quot: '"' })[e]);
 
 /**
@@ -1536,6 +1563,10 @@ export function parsePrintKml(text) {
       // files from before detail was a pitch have only the count
       pitchMm: values.gridPitchMm == null ? widthMm / (cells - 1) : num('gridPitchMm', 0.01, 100),
       exaggeration,
+      // files from before surfaces are terrain
+      surface: values.surface == null ? 'terrain' : oneOf(SURFACES, 'surface', values.surface),
+      densityScale: values.densityScale == null ? 'root' : oneOf(DENSITY_SCALES, 'densityScale', values.densityScale),
+      tallMm: values.densityTallMm == null ? DENSITY_TALL_MM : num('densityTallMm', 1, 200),
       baseMm: num('baseMm', 0, 100),
       // files from before the sea floor cut it at sea level
       seaFloorM: values.seaFloorM == null ? 0 : num('seaFloorM', 0, 11100),
@@ -1764,7 +1795,8 @@ export function unprintable(text = '') {
  * What the label under a print says: set.labelText's lines (customLines),
  * then the marks' key (set.keyLines, "1 NAME" each, from keyLines), then
  * with set.label the centre, the ground covered, and the height stretch,
- * with the depth stretch when the sea floor has its own. wrap is the line
+ * with the depth stretch when the sea floor has its own (or, on a population
+ * print, how high its peak stands and what it is worth: density.densityLabel). wrap is the line
  * the coordinates are on, or null without them.
  */
 export function labelLines(centre, set, piece = null) {
@@ -1784,7 +1816,9 @@ function infoLines(centre, set) {
   const ground = shape === 'square' ? `${set.sideKm} × ${+((set.sideKm * (set.rows ?? 1)) / (set.cols ?? 1)).toFixed(2)} KM`
     : shape === 'rectangle' ? `${set.sideKm} × ${+(set.sideKm / set.aspect).toFixed(2)} KM`
       : `${set.sideKm} KM ${shape.toUpperCase()}`;
-  const lines = [`${deg(centre.lat, 'N', 'S')} ${deg(centre.lon, 'E', 'W')}`, ground, `VERTICAL ×${set.exaggeration}`];
+  const lines = [`${deg(centre.lat, 'N', 'S')} ${deg(centre.lon, 'E', 'W')}`, ground,
+    set.surface !== 'population' ? `VERTICAL ×${set.exaggeration}`
+      : `${+(set.peakMm ?? set.tallMm).toFixed(1)} MM: ${Number((set.peakDensity || 0).toPrecision(2)).toLocaleString('en-US')} PEOPLE/KM2`];
   if (set.seaFloorM > 0 && set.depthStretch !== set.exaggeration) lines.push(`DEPTH ×${set.depthStretch}`);
   if (set.bearing) lines.push(`TOP FACES ${((set.bearing % 360) + 360) % 360}°`);
   return lines;
@@ -4886,7 +4920,9 @@ export function riverLines(osm, frame) {
  * source. So a channel only ever steps down, however the elevation data
  * wobbles under it. Where rivers share a point (one joining another, or a
  * river drawn in several ways), the lowest level reaching it goes on down
- * each of them. Points in skip (the lakes and wide rivers, sunk on their own)
+ * each of them. With local set the bed (or ridge) goes by the ground at each
+ * point instead: people don't thin out downstream as land falls, so the
+ * lowest since the source would be a trench through every city. Points in skip (the lakes and wide rivers, sunk on their own)
  * and at or under sea level (heights in metres, at most 0) are left alone,
  * and no point is left with less than minMm of model under it. A negative
  * depthMm raises the river that far over the same level instead, as a ridge,
@@ -4894,7 +4930,7 @@ export function riverLines(osm, frame) {
  * Uint8Array with a 1 for each point cut, and the length of river on the grid
  * in km.
  */
-export function carveRivers(mm, rivers, n, { widthMm, mmPerMetre, depthMm, skip = null, heights = null, minMm = 0.6 }) {
+export function carveRivers(mm, rivers, n, { widthMm, mmPerMetre, depthMm, skip = null, heights = null, minMm = 0.6, local = false }) {
   const step = widthMm / (n - 1);
   const inside = (x, y) => x >= 0 && x <= widthMm && y >= 0 && y <= widthMm;
   let lengthMm = 0;
@@ -4919,7 +4955,8 @@ export function carveRivers(mm, rivers, n, { widthMm, mmPerMetre, depthMm, skip 
   });
   // The lowest level reaching each shared point, carried on until nothing lowers.
   const level = new Map();
-  for (let pass = 0, changed = true; changed && pass < 100; pass++) {
+  if (local) for (const line of lines) for (const p of line) p.run = p.ground;
+  for (let pass = 0, changed = !local; changed && pass < 100; pass++) {
     changed = false;
     for (const line of lines) {
       let run = Infinity;

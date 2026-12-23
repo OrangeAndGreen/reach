@@ -1,6 +1,7 @@
 // app.js - Reach's page: the map, the two tools and their network calls.
 // The maths lives in core.js; this file fetches, wires and draws.
 import * as core from './core.js';
+import * as density from './density.js';
 import { lineChart, focusSeries } from './chart.js';
 import * as store from './store.js';
 import * as sun from './sun.js';
@@ -129,7 +130,7 @@ const topo = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
 topo.addTo(map);
 L.control.layers({ Terrain: topo, Streets: streets }, null, { position: 'topright' }).addTo(map);
 L.control.scale({ imperial: true, metric: true }).addTo(map);
-map.attributionControl.addAttribution('Elevation: Mapzen Terrain Tiles on AWS · Routing: OSRM');
+map.attributionControl.addAttribution('Elevation: Mapzen Terrain Tiles on AWS · Population: <a href="https://www.worldpop.org">WorldPop</a> (CC BY 4.0) · Routing: OSRM');
 
 const heightLayer = L.layerGroup().addTo(map);
 const hoverLayer = L.layerGroup().addTo(map);
@@ -303,10 +304,11 @@ async function limited(fn) {
   try { return await fn(); } finally { inFlight--; waiting.shift()?.(); }
 }
 
-/** The most elevation tiles kept between visits (a few hundred MB at most); past it the oldest go first. */
-const TILES_KEPT = 3000;
-let tilesKept = null, keptTimer = 0;
-/** One tile's PNG, from those kept between visits or else fetched and kept. The tiles don't change, so a kept one never goes stale. */
+/** The most elevation tiles ('tiles', a few hundred MB) and population tiles ('people', 270 KB each) kept between visits; past it the oldest go first. */
+const TILES_KEPT = { tiles: 3000, people: 600 };
+const tilesKept = { tiles: null, people: null };
+let keptTimer = 0;
+/** One elevation tile's PNG, from those kept between visits or else fetched and kept. The tiles don't change, so a kept one never goes stale. */
 async function tileBlob(key) {
   const saved = await store.get('tiles', key);
   if (saved?.blob) return saved.blob;
@@ -315,17 +317,17 @@ async function tileBlob(key) {
     if (!res.ok) throw new Error(`elevation tile ${key}: ${res.status}`);
     return res.blob();
   });
-  keepTile(key, blob);
+  keepTile('tiles', key, blob);
   return blob;
 }
 
-async function keepTile(key, blob) {
-  if (!(await store.putMany('tiles', [[key, { blob, savedAt: Date.now() }]]))) return;
-  tilesKept = (tilesKept ?? await store.count('tiles')) + 1;
-  if (tilesKept > TILES_KEPT) {
-    const drop = Math.round(TILES_KEPT / 10);
-    tilesKept -= drop;
-    await store.dropOldest('tiles', 'savedAt', drop);
+async function keepTile(kind, key, blob) {
+  if (!(await store.putMany(kind, [[key, { blob, savedAt: Date.now() }]]))) return;
+  tilesKept[kind] = (tilesKept[kind] ?? await store.count(kind)) + 1;
+  if (tilesKept[kind] > TILES_KEPT[kind]) {
+    const drop = Math.round(TILES_KEPT[kind] / 10);
+    tilesKept[kind] -= drop;
+    await store.dropOldest(kind, 'savedAt', drop);
   }
   clearTimeout(keptTimer);
   keptTimer = setTimeout(showKept, 1000); // once a run of tiles settles, not for each
@@ -350,6 +352,46 @@ function elevationTile(z, x, y, coarse = false) {
     if (tileCache.size > 600) tileCache.delete(tileCache.keys().next().value);
   }
   return tileCache.get(key);
+}
+
+/**
+ * One tile of one of WorldPop's two grids just as it was sent, holes and all
+ * (density.parseDensityTile), kept between visits like the elevation's.
+ */
+function densityReply(service, z, x, y) {
+  const key = `${density.DENSITY_YEAR}/${service}/${z}/${x}/${y}`;
+  if (!tileCache.has(key)) {
+    const p = (async () => {
+      const saved = await store.get('people', key);
+      if (saved?.blob) return density.parseDensityTile(await saved.blob.arrayBuffer());
+      const blob = await limited(async () => {
+        let res;
+        try {
+          res = await fetch(density.densityTileUrl(z, x, y, service), { signal: AbortSignal.timeout(60000) });
+        } catch { throw new Error("WorldPop can't be reached"); }
+        if (!res.ok) throw new Error(`WorldPop can't be reached: it answered ${res.status}`);
+        return res.blob();
+      });
+      const people = density.parseDensityTile(await blob.arrayBuffer()); // throws on a reply not worth keeping
+      keepTile('people', key, blob);
+      return people;
+    })();
+    p.catch(() => tileCache.delete(key));
+    tileCache.set(key, p);
+    if (tileCache.size > 600) tileCache.delete(tileCache.keys().next().value);
+  }
+  return tileCache.get(key);
+}
+
+/** People per km2 on one tile, NaN on water, the 100 m grid's holes filled from the 1 km one (density.holeWeights). */
+async function densityTile(z, x, y) {
+  const service = density.densityService(z);
+  if (service === '1km') return densityReply(service, z, x, y);
+  const read = async (from) => new Map(await Promise.all(density.holeTiles({ z, x, y })
+    .map(async (t) => [`${t.z}/${t.x}/${t.y}`, await densityReply(from, t.z, t.x, t.y)])));
+  const [people, fine, coarse] = await Promise.all([densityReply('100m', z, x, y), read('100m'), read('1km')]);
+  const weights = density.holeWeights({ z, x, y }, fine, coarse);
+  return weights ? density.fillHoles(people, await densityReply('1km', z, x, y), weights) : people;
 }
 
 /** Calls visit(lon, lat, metres) for every pixel of every tile, with progress. */
@@ -803,6 +845,9 @@ $('drive-kml').addEventListener('click', () => {
 
 // ---------- print tool ----------
 
+/** Whether the print's heights are its people rather than its terrain. */
+const onPeople = () => $('print-surface').value === 'population';
+
 function printSettings() {
   const widthMm = Number($('print-width').value), pitchMm = Number($('print-pitch').value);
   // Only a square splits into pieces; every other shape is one.
@@ -812,9 +857,13 @@ function printSettings() {
     widthMm,
     cells: core.gridCells(widthMm, pitchMm),
     pitchMm,
+    surface: $('print-surface').value,
+    densityScale: $('print-density-scale').value,
+    tallMm: Number($('print-tall').value),
     exaggeration: stretch(),
     baseMm: Number($('print-base').value),
-    seaFloorM: Number($('print-sea').value),
+    // people have no sea floor under them, nor buildings with a height in their scale
+    seaFloorM: onPeople() ? 0 : Number($('print-sea').value),
     depthStretch: Number($('print-depth').value),
     ...shoreSetting(levelOf($('print-shore'))),
     label: ['on', 'both'].includes($('print-label').value),
@@ -827,7 +876,7 @@ function printSettings() {
     shape: $('print-shape').value,
     aspect: Number($('print-aspect').value),
     bearing: Number($('print-turn').value),
-    buildings: $('print-buildings').value === 'osm' && Number($('print-side').value) <= core.BUILDINGS_MAX_KM,
+    buildings: !onPeople() && $('print-buildings').value === 'osm' && Number($('print-side').value) <= core.BUILDINGS_MAX_KM,
     buildingDefaultM: Number($('print-default').value),
     roadMm: roadSetting(),
     roadWidthMm: roadWidthSetting(),
@@ -1298,11 +1347,24 @@ async function readPrintGrid(frame, centre, set, z, run, what) {
   let done = 0;
   await Promise.all(list.map(async (t) => {
     tiles.set(`${t.z}/${t.x}/${t.y}`, await elevationTile(t.z, t.x, t.y, core.keepsIslands(frame, z)));
-    if (run === modelRun) progress('print', `Reading the ${what}: tile ${++done} of ${list.length}`, done / list.length);
+    if (run === modelRun && run !== failedRun) progress('print', `Reading the ${what}: tile ${++done} of ${list.length}`, done / list.length);
   }));
   if (run !== modelRun) return null;
   const at = core.pixelSampler(tiles, z);
   return Array.from(pixels.xs, (x, k) => at(x, pixels.ys[k]));
+}
+
+/** People per km2 at the same points, NaN on water, softened to what prints (density.js). Null when a newer build has started. */
+async function readDensityGrid(frame, set, z, pixel, run, what) {
+  const pixels = core.gridPixels(frame, set.cells, z, set.widthMm), radius = density.softenRadius(set, pixel, z, frame.projected);
+  const list = density.densityTiles(pixels, z, radius);
+  const tiles = new Map();
+  let done = 0;
+  await Promise.all(list.map(async (t) => {
+    tiles.set(`${t.z}/${t.x}/${t.y}`, await densityTile(t.z, t.x, t.y));
+    if (run === modelRun && run !== failedRun) progress('print', `Reading the ${what}: tile ${++done} of ${list.length}`, done / list.length);
+  }));
+  return run === modelRun ? density.densityGrid(tiles, pixels, z, radius) : null;
 }
 
 const osmCache = new Map();
@@ -1358,15 +1420,15 @@ async function osmArea(kind, bounds, onFetch) {
 
 /** The line under the Print tool that says how much is kept between visits. */
 async function showKept() {
-  const [tiles, cells] = await Promise.all([store.count('tiles'), store.count('osm')]);
-  tilesKept = tiles;
-  $('kept-text').textContent = tiles || cells
-    ? `Kept for next time: ${tiles.toLocaleString()} elevation tile${tiles === 1 ? '' : 's'} and ${cells.toLocaleString()} OpenStreetMap area${cells === 1 ? '' : 's'}.`
+  const [tiles, people, cells] = await Promise.all(['tiles', 'people', 'osm'].map(store.count));
+  Object.assign(tilesKept, { tiles, people });
+  $('kept-text').textContent = tiles || people || cells
+    ? `Kept for next time: ${tiles.toLocaleString()} elevation tile${tiles === 1 ? '' : 's'}${people ? `, ${people.toLocaleString()} population tile${people === 1 ? '' : 's'}` : ''} and ${cells.toLocaleString()} OpenStreetMap area${cells === 1 ? '' : 's'}.`
     : 'Nothing kept for next time yet.';
-  $('kept-clear').hidden = !(tiles || cells);
+  $('kept-clear').hidden = !(tiles || people || cells);
 }
 $('kept-clear').addEventListener('click', async () => {
-  await Promise.all([store.clear('tiles'), store.clear('osm')]);
+  await Promise.all(['tiles', 'people', 'osm'].map(store.clear));
   osmCache.clear();
   showKept();
 });
@@ -1374,6 +1436,7 @@ showKept();
 try { navigator.storage?.persist?.(); } catch { /* best effort */ }
 
 let modelRun = 0;
+let failedRun = 0; // a build whose tiles still on their way say nothing over its error
 /** The edge skew past which a print says its square isn't square on the ground. */
 const SKEW_WARN = 0.05;
 async function buildModel() {
@@ -1385,10 +1448,12 @@ async function buildModel() {
     // A print in pieces is a print of each piece's ground, all read through the set's one frame.
     const plan = core.piecePlan(centre, set);
     const split = plan.pieces.length > 1;
-    const pieceSet = { ...set, sideKm: plan.pieceKm };
+    const people = set.surface === 'population';
+    // people come as heights already at their size on the model (density.densityHeights), so nothing stretches them again
+    const pieceSet = { ...set, sideKm: plan.pieceKm, ...(people && { exaggeration: 1, depthStretch: 1 }) };
     const n = set.cells;
     // One zoom for every piece, so the side two pieces share is read alike.
-    const z = core.printZoom(centre, pieceSet.sideKm, n, undefined, plan.pieces.map((p) => p.frame));
+    const z = Math.min(core.printZoom(centre, pieceSet.sideKm, n, undefined, plan.pieces.map((p) => p.frame)), people ? density.DENSITY_ZOOM_MAX : Infinity);
     const frames = plan.pieces.map((p) => p.frame);
     const pixel = core.printPixelMetres(centre, z, frames);
     // Past zoom 10 the tiles have no sea floor, so it comes from zoom 10, under the detailed land.
@@ -1446,7 +1511,8 @@ async function buildModel() {
     for (const piece of plan.pieces) {
       const where = split ? { ...piece.centre, name: centre.name } : centre;
       const of = split ? ` of ${piece.name}` : '';
-      let heights = await readPrintGrid(piece.frame, where, pieceSet, z, run, `terrain${of}`);
+      let heights = people ? await readDensityGrid(piece.frame, pieceSet, z, pixel, run, `population${of}`)
+        : await readPrintGrid(piece.frame, where, pieceSet, z, run, `terrain${of}`);
       if (!heights) return;
       if (seaZoom != null && seaZoom < z) {
         const floor = await readPrintGrid(piece.frame, where, pieceSet, seaZoom, run, `sea floor${of}`);
@@ -1468,8 +1534,12 @@ async function buildModel() {
       }
       read.push({ piece, heights, placed, buildings });
     }
+    // People become heights once every piece is read, as the most crowded point of them all sets the scale.
+    const span = people ? density.densitySpan(read.map((r) => r.heights), cut?.used) : null;
+    let peopleLowM = null;
+    if (people) for (const r of read) ({ heights: r.heights, lowM: peopleLowM } = density.densityHeights(r.heights, pieceSet, span));
     // Every piece stands on the base under the lowest point of them all, so their sides meet at one height.
-    const lowM = Math.min(...read.map((r) => core.printHeights(r.heights, pieceSet, cut?.used).lowM));
+    const lowM = people ? peopleLowM : Math.min(...read.map((r) => core.printHeights(r.heights, pieceSet, cut?.used).lowM));
     // Each bin goes in the piece its centre falls in, its depth measured on the bare ground.
     const step = set.widthMm / (n - 1);
     const fitBins = (piece, groundMm) => {
@@ -1513,6 +1583,8 @@ async function buildModel() {
     }
     const pieces = read.map(({ piece, heights, placed, buildings }) => {
       const scaled = core.printHeights(heights, { ...builtSet, lowM }, cut?.used);
+      // the preview's blue: water lies at the base, under even empty land
+      if (span?.water) scaled.seaMm = builtSet.baseMm + density.DENSITY_LAND_MM / 2;
       const bins = anyCuts ? fitBins(piece, scaled.mm) : null;
       const binClear = bins?.placed.map((b) => b.clear) || [];
       const shore = set.shoreMm > 0 ? core.shorePoints(heights, n) : null;
@@ -1529,7 +1601,7 @@ async function buildModel() {
         let rivers = { mm: scaled.mm, mask: none, km: 0 };
         if (level.narrow) {
           rivers = core.carveRivers(scaled.mm, core.riverLines(waterReply.osm, piece.frame), n,
-            { widthMm: set.widthMm, mmPerMetre: scaled.mmPerMetre, depthMm: -level.narrow, skip: areas, heights });
+            { widthMm: set.widthMm, mmPerMetre: scaled.mmPerMetre, depthMm: -level.narrow, skip: areas, heights, local: people });
         }
         let mm = rivers.mm;
         if (level.lakes) mm = core.carveWater(mm, lakes, n, -level.lakes);
@@ -1634,7 +1706,7 @@ async function buildModel() {
         for (const p of markTris) extra.push(p);
         marks.triangles = markTris.length / 3;
       }
-      const { lines, wrap } = core.labelLines(centre, { ...set, keyLines: marks?.keyLines || [] }, split ? piece.name : null);
+      const { lines, wrap } = core.labelLines(centre, { ...set, keyLines: marks?.keyLines || [], ...(people && density.densityLabel(set, span.high)) }, split ? piece.name : null);
       const labelFor = (notch) => (lines.length ? core.bottomLabel(lines, scaled.mm, n, set.widthMm, outline, set.bearing, wrap, notch, set.invert) : null);
       // With a notch, the label waits for the centre of mass, which the mesh builders find from the solid.
       let label = set.balance ? null : labelFor(null), balance = null;
@@ -1677,6 +1749,7 @@ async function buildModel() {
       bins: sumBins(pieces, set),
       marks: sumMarks(pieces, set),
       binRaiseMm,
+      people: span,
       // the grid points a round or hex shape prints, for the stamp's thinnest and thickest
       used: cut?.used || null,
     };
@@ -1690,7 +1763,9 @@ async function buildModel() {
       : '';
     // Under about 40 pixels across, the ground is a smooth blur of a few readings.
     const across = Math.round((pieceSet.sideKm * 1000) / pixel);
-    const smooth = across < 40
+    const smooth = people
+      ? (pieceSet.sideKm * 1000 < 40 * density.DENSITY_DATA_M ? ` The ${split ? 'piece' : 'print'} is only a few dozen of WorldPop's 100 m squares across, so it prints smooth.` : '')
+      : across < 40
       ? ` The ${split ? 'piece' : 'square'} is only ${across} pixels of elevation data across, so its ground prints smooth: a square this small is for buildings.`
       : '';
     const skew = core.edgeSkew(centre, set.sideKm);
@@ -1701,12 +1776,15 @@ async function buildModel() {
         : ` The print is even in latitude and longitude, so on the ground its ${pole}ern part is up to ${Math.round(skew * 100)}% narrower east to west than its ${equator}ern part, and the print stretches it to match.`;
     const laid = plan.frame.projected ? ' Laid out on an equal-area projection about its centre, so every part of it has its true share of the ground.' : '';
     const grid = split
-      ? `sampled on ${pieces.length} pieces of ${n} × ${n}, each with its base under ${core.formatHeight(lowM, state.units)}, the lowest point of the set, so their sides meet.`
+      ? `sampled on ${pieces.length} pieces of ${n} × ${n}, each with its base under ${people ? 'the same level' : `${core.formatHeight(lowM, state.units)}, the lowest point of the set`}, so their sides meet.`
       : `sampled on a ${n} × ${n} grid.`;
-    status('print', `Terrain read at ${plan.frame.projected ? 'up to ' : ''}${Math.round(pixel)} m per pixel${sea} and ${grid}${smooth}${skewed}${laid}${lifted}${missed}`, Boolean(missed));
+    const empty = people && !span.high ? ' Nobody lives here in the data, so the print is flat.' : '';
+    status('print', `${people ? `Population density (WorldPop ${density.DENSITY_YEAR}, CC BY 4.0)` : 'Terrain'} read at ${plan.frame.projected ? 'up to ' : ''}${Math.round(pixel)} m per pixel${sea} and ${grid}${empty}${smooth}${skewed}${laid}${lifted}${missed}`, Boolean(missed));
     $('print-stl').disabled = false;
     $('print-kml').disabled = false;
   } catch (err) {
+    if (run !== modelRun) return;
+    failedRun = run;
     status('print', `Couldn't build the model (${err.message}).`, true);
   } finally {
     if (run === modelRun) $('print-run').disabled = false;
@@ -1979,11 +2057,29 @@ $('print-turn').addEventListener('change', buildModel);
 showShapeControls();
 setStretch(core.DEFAULT_STRETCH);
 function showSeaControls() {
-  const on = Number($('print-sea').value) > 0;
+  const on = !onPeople() && Number($('print-sea').value) > 0;
   $('print-depth-field').hidden = !on;
   $('print-sea-hint').hidden = !on;
   $('print-depth-value').textContent = `× ${$('print-depth').value}`;
 }
+for (const [value, label] of Object.entries(core.SURFACES)) $('print-surface').append(new Option(label, value));
+for (const [value, label] of Object.entries(core.DENSITY_SCALES)) $('print-density-scale').append(new Option(label, value));
+/** Shows the settings of the surface chosen: the terrain's stretch, sea floor and buildings, or the people's scale and height. */
+function showSurfaceControls() {
+  const people = onPeople();
+  for (const id of ['print-exag-field', 'print-sea-field']) $(id).hidden = people;
+  for (const id of ['print-density-scale-field', 'print-tall-field', 'print-surface-hint']) $(id).hidden = !people;
+  $('print-surface-hint').textContent = `The height is how many people live on each km², from WorldPop's ${density.DENSITY_YEAR} grid, not the ground's own height. `
+    + ($('print-density-scale').value === 'log'
+      ? 'On the log scale ten times the people is one step up, so villages and farmland show beside the cities. '
+      : 'On the root scale four times the people is twice the height. ')
+    + `Water lies flat, ${density.DENSITY_LAND_MM} mm under land where nobody lives. Roads, water, tracks and marks go on it as on terrain; buildings and the sea floor are left out.`;
+  showSeaControls();
+  showBuildingControls();
+}
+$('print-surface').addEventListener('change', () => { showSurfaceControls(); buildModel(); });
+$('print-density-scale').addEventListener('change', () => { showSurfaceControls(); buildModel(); });
+$('print-tall').addEventListener('change', buildModel);
 $('print-sea').addEventListener('change', () => { showSeaControls(); buildModel(); });
 $('print-depth').addEventListener('input', showSeaControls);
 $('print-depth').addEventListener('change', buildModel);
@@ -1991,14 +2087,15 @@ showSeaControls();
 function showBuildingControls() {
   const wanted = $('print-buildings').value === 'osm';
   const fits = Number($('print-side').value) <= core.BUILDINGS_MAX_KM;
-  $('print-default-field').hidden = !wanted || !fits;
-  $('print-buildings-hint').hidden = !wanted;
+  $('print-buildings-field').hidden = onPeople();
+  $('print-default-field').hidden = onPeople() || !wanted || !fits;
+  $('print-buildings-hint').hidden = onPeople() || !wanted;
   $('print-buildings-hint').textContent = fits
     ? 'Each building is its own solid, raised from the ground under it by its height in OpenStreetMap, or its floors at 3 m each, at the same height stretch as the land. Where the elevation data already holds a building, the ground under it is flattened first.'
     : `Buildings need a square of ${core.BUILDINGS_MAX_KM} km or less, so this one is the terrain alone.`;
 }
 $('print-buildings').addEventListener('change', () => { showBuildingControls(); buildModel(); });
-showBuildingControls();
+showSurfaceControls();
 // Each road class and kind of water takes its level in mm, starting at its own default.
 for (const el of document.querySelectorAll('#print-road-levels input.level, #print-water-levels input.level')) {
   levelInput(el, () => { showRoadControls(); showWaterControls(); buildModel(); });
@@ -2703,10 +2800,10 @@ function renderPrintTable() {
     ['Model', split
       ? `${set.cols} × ${set.rows} pieces of ${set.widthMm} × ${set.widthMm} mm, ${acrossMm} × ${downMm} mm together; the tallest ${tallMm.toFixed(1)} mm (${tallest.name})${corners}`
       : `${across(0)} × ${across(1)} × ${tallMm.toFixed(1)} mm${corners}`],
-    ...(split ? [['Base', `${set.baseMm} mm under ${core.formatHeight(m.lowM, state.units)}, the lowest point of the set, on every piece, so their sides meet at the same height`]] : []),
-    ['Lowest to highest', `${core.formatHeight(m.lowM, state.units)} to ${core.formatHeight(m.highM, state.units)}`],
+    ...(split ? [['Base', `${set.baseMm} mm under ${m.people ? 'the same level' : `${core.formatHeight(m.lowM, state.units)}, the lowest point of the set`}, on every piece, so their sides meet at the same height`]] : []),
+    ...(m.people ? [['People', peopleText(m)]] : [['Lowest to highest', `${core.formatHeight(m.lowM, state.units)} to ${core.formatHeight(m.highM, state.units)}`]]),
     ['Map scale', `1 : ${scale.toLocaleString('en-US')}`],
-    ['Height stretch', `× ${set.exaggeration}, so 1 mm of model is ${core.formatHeight(1 / (scaled.mmPerMetre * set.exaggeration), state.units)}${suggestText(m)}`],
+    ...(m.people ? [['Heights', densityKeyText(m)]] : [['Height stretch', `× ${set.exaggeration}, so 1 mm of model is ${core.formatHeight(1 / (scaled.mmPerMetre * set.exaggeration), state.units)}${suggestText(m)}`]]),
     ...(set.seaFloorM > 0 ? [['Sea floor', seaFloorText(set, scaled)]] : []),
     ...(set.shoreMm > 0 ? [['Shoreline', shoreText(set, pieces.some((p) => p.shore.includes(1)))]] : []),
     ...(first.label ? [['Label underneath', `${split ? `On ${first.name}: ` : ''}${labelText(first.label)}`]] : []),
@@ -2721,6 +2818,20 @@ function renderPrintTable() {
     ['STL', `${split ? `${pieces.length} files in one ZIP, ` : ''}${stlMb.toFixed(1)} MB, ${triangles.toLocaleString('en-US')} triangles`],
   ];
   $('print-table').innerHTML = `<tbody>${rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('')}</tbody>`;
+}
+
+/** The fewest and most people per km² (or per square mile) on a population print. */
+function peopleText({ people }) {
+  return `${densityIn(people.low)} to ${densityIn(people.high)} people per ${densityUnit()}, WorldPop ${density.DENSITY_YEAR}`;
+}
+const densityUnit = () => (state.units === 'imperial' ? 'sq mi' : 'km²');
+const densityUnitKm2 = () => (state.units === 'imperial' ? 2.589988 : 1);
+const densityIn = (d) => density.formatDensity(d * densityUnitKm2());
+
+/** What each height over empty land is worth, so a print can be read like a map with a key. */
+function densityKeyText({ set, people }) {
+  if (!people.high) return 'Flat: nobody lives here in the data';
+  return `Over empty land, ${density.densityKey(set, people.high, densityUnitKm2()).map(([d, mm]) => `${densityIn(d)} per ${densityUnit()} is ${mm.toFixed(1)} mm`).join(', ')}`;
 }
 
 /** The stretch this ground suggests, with a button to use it, or nothing when it is already in use. */
@@ -2833,7 +2944,8 @@ function printFileName(m, ext, piece = '') {
   const slug = m.centre.name.split(',')[0].toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'print';
   const shape = m.set.shape && m.set.shape !== 'square' ? `-${m.set.shape}` : '';
   const layout = m.set.cols * m.set.rows > 1 ? `-${m.set.cols}x${m.set.rows}` : '';
-  return `reach-${slug}-${m.set.sideKm}km${shape}${layout}${piece ? `-${piece}` : ''}.${ext}`;
+  const surface = m.set.surface === 'population' ? '-people' : '';
+  return `reach-${slug}-${m.set.sideKm}km${surface}${shape}${layout}${piece ? `-${piece}` : ''}.${ext}`;
 }
 
 /** A print in pieces downloads as one ZIP of their STLs. */
@@ -2870,7 +2982,7 @@ $('print-kml').addEventListener('click', () => {
     centre: m.centre,
     set: m.set,
     // a set's label differs piece to piece, so only a print in one piece keeps it
-    model: { zoom: m.zoom, pixelM: m.pixel, seaZoom: m.seaZoom, seaPixelM: m.seaPixel, lowM: m.lowM, highM: m.highM, reliefMm: m.reliefMm, binRaiseMm: m.binRaiseMm, triangles, buildings: m.buildings, roads: m.roads, water: m.water?.readAt && { lakesKm2: m.water.lakesKm2, wideKm2: m.water.wideKm2, riverKm: m.water.riverKm, readAt: m.water.readAt }, label: m.pieces.length === 1 ? m.pieces[0].label : null, balance: m.pieces.length === 1 ? m.pieces[0].balance : null },
+    model: { zoom: m.zoom, pixelM: m.pixel, seaZoom: m.seaZoom, seaPixelM: m.seaPixel, lowM: m.lowM, highM: m.highM, people: m.people, reliefMm: m.reliefMm, binRaiseMm: m.binRaiseMm, triangles, buildings: m.buildings, roads: m.roads, water: m.water?.readAt && { lakesKm2: m.water.lakesKm2, wideKm2: m.water.wideKm2, riverKm: m.water.riverKm, readAt: m.water.readAt }, label: m.pieces.length === 1 ? m.pieces[0].label : null, balance: m.pieces.length === 1 ? m.pieces[0].balance : null },
     stlFile: stlFileName(m),
   });
   download(printFileName(m, 'kml'), kml, 'application/vnd.google-earth.kml+xml');
@@ -3005,6 +3117,10 @@ $('print-file').addEventListener('change', async () => {
   const pitch = core.gridCells(set.widthMm, set.pitchMm) === set.cells ? set.pitchMm : set.widthMm / (set.cells - 1);
   choose('print-pitch', pitch, `${set.cells} × ${set.cells}, from the file`);
   choose('print-base', set.baseMm, `${set.baseMm} mm`);
+  $('print-surface').value = set.surface;
+  $('print-density-scale').value = set.densityScale;
+  choose('print-tall', set.tallMm, `${set.tallMm} mm`);
+  showSurfaceControls();
   setStretch(set.exaggeration);
   ({ own: stretchOwn, was: stretchWas } = core.stretchFromFile(set.exaggeration, set.sideKm));
   choose('print-sea', set.seaFloorM, `Down to ${core.formatHeight(set.seaFloorM, state.units)}`);
@@ -3080,8 +3196,10 @@ $('print-candidate').addEventListener('change', () => {
   sideTaken();
   $('print-side-field').hidden = !$('print-side').selectedOptions[0].dataset.own;
   $('print-side-hint').hidden = true;
+  // a mountain, a sea floor or a skyline is terrain; a continent is worth printing as people too, so it keeps the surface chosen
+  if (candidate.kind !== 'continent') $('print-surface').value = 'terrain';
   choose('print-sea', c.seaFloorM, `Down to ${core.formatHeight(c.seaFloorM, state.units)}`);
-  showSeaControls();
+  showSurfaceControls();
   $('print-buildings').value = c.buildings ? 'osm' : 'none';
   showBuildingControls();
   showRoadControls();
@@ -3092,7 +3210,7 @@ $('print-candidate').addEventListener('change', () => {
     stretchWas = null;
   }
   setPrintCentre(c.centre);
-  const extras = [c.seaFloorM && 'the sea floor to full depth', c.buildings && 'buildings', c.exaggeration != null && `stretch × ${c.exaggeration}`].filter(Boolean);
+  const extras = [c.seaFloorM && 'the sea floor to full depth', c.buildings && 'buildings', c.exaggeration != null && !onPeople() && `stretch × ${c.exaggeration}`].filter(Boolean);
   const hint = $('print-candidate-hint');
   hint.textContent = `${candidate.note} Set to ${core.formatSide(c.sideKm, state.units)} across${extras.length ? `, with ${extras.join(' and ')}` : ''}.`;
   hint.hidden = false;
