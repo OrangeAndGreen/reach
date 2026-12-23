@@ -146,7 +146,7 @@
     <!-- Print: a piece of terrain as a solid STL for the 3D printer -->
     <div id="pane-print" class="pane" hidden>
       <h1>Print a piece of the planet</h1>
-      <p class="lede">A piece of real terrain as a closed STL, ready for the slicer. Pick the middle on the map, choose its shape and size, turn it to line up with the ground, and stretch the heights if the land is flat.</p>
+      <p class="lede">A piece of real terrain as a closed STL, ready for the slicer. Pick the middle on the map, choose its shape and size, turn it to line up with the ground, and stretch the heights if the land is flat. Or print how many people live there instead: see Surface.</p>
 
       <div class="field">
         <label for="print-search">Centre</label>
@@ -169,6 +169,27 @@
         <button id="print-tab-marks" role="tab" aria-selected="false" aria-controls="print-marks-panel" data-subtab="marks" tabindex="-1">Marks</button>
       </div>
       <div id="print-shape-panel" class="subpane" role="tabpanel" aria-labelledby="print-tab-shape">
+        <div class="field">
+          <label for="print-surface">Surface</label>
+          <select id="print-surface"></select>
+        </div>
+        <div class="row">
+          <div id="print-density-scale-field" class="field" hidden>
+            <label for="print-density-scale">Density to height</label>
+            <select id="print-density-scale"></select>
+          </div>
+          <div id="print-tall-field" class="field" hidden>
+            <label for="print-tall">Tallest point</label>
+            <select id="print-tall">
+              <option value="5">5 mm</option>
+              <option value="10">10 mm</option>
+              <option value="20" selected>20 mm</option>
+              <option value="30">30 mm</option>
+              <option value="40">40 mm</option>
+            </select>
+          </div>
+        </div>
+        <p id="print-surface-hint" class="hint" hidden></p>
         <div class="row">
           <div class="field">
             <label for="print-side">Size across</label>
@@ -259,7 +280,7 @@
         </div>
         <p id="print-pieces-hint" class="hint" hidden></p>
         <div class="row">
-          <div class="field">
+          <div id="print-exag-field" class="field">
             <label for="print-exag">Height stretch <span id="print-exag-value"></span></label>
             <input id="print-exag" type="range" min="0" max="58" step="1" value="2">
           </div>
@@ -273,7 +294,7 @@
           </div>
         </div>
         <div class="row">
-          <div class="field">
+          <div id="print-sea-field" class="field">
             <label for="print-sea">Sea floor</label>
             <select id="print-sea">
               <option value="0" selected>Cut at sea level</option>
@@ -301,7 +322,7 @@
       </div>
       <div id="print-features-panel" class="subpane" role="tabpanel" aria-labelledby="print-tab-features" hidden>
         <div class="row">
-          <div class="field">
+          <div id="print-buildings-field" class="field">
             <label for="print-buildings">Buildings</label>
             <select id="print-buildings">
               <option value="none" selected>None</option>

@@ -34,6 +34,15 @@ when the sun reaches it. Four tools on one map:
   back and builds the same STL again. **Download map image** saves the map
   layer on show (Terrain or Streets) cropped to the print (turned to match, and clear outside its shape), as a PNG of up to
   2,048 px with the map's credit in the corner.
+  **Surface** swaps the terrain for **Population density**: the height is how
+  many people live on each km², from WorldPop's 2020 grid. Density to height is
+  Root (four times the people, twice the height, so cities stand out) or Log
+  (ten times the people, one step up, so towns and farmland show too), and
+  Tallest point is how far the most crowded spot stands over empty land. The
+  table under the preview is the key: how many mm 100, 1,000 or 10,000 people
+  per km² come to. Water lies 0.8 mm under empty land. Roads, lakes and rivers,
+  tracks, bins, marks, the shoreline, pieces and Invert all work on it;
+  buildings, the sea floor and the height stretch belong to the terrain.
 - **Bins**, on the Print tab's third settings tab: holes cut straight down
   into the top to stand things in, such as SD cards, AA or 18650 batteries,
   so each stands part way out and is easy to grab. Pick a thing (or type your
@@ -96,7 +105,7 @@ when the sun reaches it. Four tools on one map:
   the picked date in each one's description and ExtendedData.
 
 Reach keeps what it reads between visits, in the browser's IndexedDB, so a
-place you come back to costs no new download: the elevation tiles (up to 3,000,
+place you come back to costs no new download: the elevation and population tiles (up to 3,000,
 the oldest dropped first; they never change), and OpenStreetMap's buildings and
 roads, lakes and rivers by map cell (buildings in cells about 450 m across at Boston, roads and water 3.6
 km), read again after 90 days. A lake is kept cut to each cell, so a print on
@@ -136,6 +145,7 @@ ES modules, which is why it needs the little server rather than file://.
 | What | Source | Notes |
 |---|---|---|
 | Elevation | Mapzen Terrain Tiles on AWS (Terrarium PNGs) | free, no key, CORS open |
+| Population density | WorldPop 2020 (University of Southampton), through its ArcGIS image services | free, no key, CORS open; CC BY 4.0, credited on the map and in each print's KML |
 | Road times | OSRM public demo server, `table` service | fair use: a run is 4 to 11 calls of 300 points, 0.7 s apart, and is cached in the browser |
 | Place search | Open-Meteo geocoding | the same service Goldilocks uses |
 | Map click names | Nominatim reverse geocoding | one call per click |
@@ -171,6 +181,19 @@ ES modules, which is why it needs the little server rather than file://.
   detail (zoom 14, and about 30 m behind it outside the US, 10 m inside) more
   points only smooth what is there, so Fine pays on wide prints of big ground
   more than on small ones. The sea is cut to sea level unless the sea floor is asked for.
+- **Population density.** The density comes as map tiles of raw numbers (256
+  pixels, 270 KB each) cut to match the terrain's: from the 1 km grid up to zoom 7, from
+  the 100 m grid past it, no deeper than zoom 11. Each point is the average of
+  the land within 1.2 mm of it on the model, weighted to the middle, so a
+  crowded block prints as a tower and not a needle; the figures in the table are
+  those averages, so a smaller print of the same city reads a higher peak.
+  WorldPop has no data on the sea, big lakes and wide rivers, and that is what
+  prints as water; it counts neither as people nor as empty ground, so a
+  crowded shore keeps its height. The tallest point sets the scale, but never
+  for less than 100 people per km², so a desert stays nearly flat. Two separate
+  prints each have their own scale; the pieces of one set share it. WorldPop
+  estimates where people sleep within each census area from land cover, lights and roads, so
+  an office district reads low and single blocks are rough.
 - **Sea floor.** The tiles only carry it up to zoom 10 (75 to 150 m a pixel,
   by latitude). From zoom 11 every sea pixel reads 0: Monterey Canyon is
   -657 m at zoom 10 and 0 at zoom 11. So a print reads the land at its own
@@ -282,6 +305,8 @@ ES modules, which is why it needs the little server rather than file://.
   the drive grid, interpolation, despiking, formatting, KML, CSV and the STL
   mesh. Tested in
   `test/core.test.mjs`.
+- `src/density.js`: the population surface, pure too: WorldPop's tiles read,
+  softened and turned into heights. Tested in `test/density.test.mjs`.
 - `src/chart.js`: the SVG line chart (d3 scales, crosshair tooltip, direct
   labels).
 - `src/app.js`: the page. Map, search, tile loading, OSRM batches, exports.
