@@ -1326,6 +1326,8 @@ export function printKml({ centre, set, model = null, stlFile = '', made = new D
       : lonLatBounds(setRing.map(([x, y]) => frame.toLonLat(x, y)));
   const scale = Math.round((set.sideKm * 1e6) / acrossMm);
   const people = set.surface === 'population';
+  // kept in the file for going back to terrain
+  const notUsed = people ? ', for terrain, not used here' : '';
   const inputs = [
     ['reachFormat', 'Reach print format', PRINT_FORMAT],
     ['centreName', 'Centre', centre.name],
@@ -1336,7 +1338,7 @@ export function printKml({ centre, set, model = null, stlFile = '', made = new D
     ['modelWidthMm', 'Model width (mm)', set.widthMm],
     ['gridCells', 'Detail (grid points per side)', set.cells],
     ['gridPitchMm', 'Detail (mm between grid points)', set.pitchMm ?? +(set.widthMm / (set.cells - 1)).toFixed(4)],
-    ['heightStretch', 'Height stretch (x)', set.exaggeration],
+    ['heightStretch', `Height stretch (x${notUsed})`, set.exaggeration],
     ['surface', `Surface (${Object.keys(SURFACES).join(' or ')})`, set.surface ?? 'terrain'],
     ...(people ? [
       ['densityScale', `Density to height (${Object.keys(DENSITY_SCALES).join(' or ')})`, set.densityScale],
@@ -1344,7 +1346,7 @@ export function printKml({ centre, set, model = null, stlFile = '', made = new D
     ] : []),
     ['baseMm', 'Base under the lowest point (mm)', set.baseMm],
     ['seaFloorM', 'Sea floor down to (m, 0 cuts it at sea level)', set.seaFloorM ?? 0],
-    ['depthStretch', 'Depth stretch (x)', set.depthStretch ?? set.exaggeration],
+    ['depthStretch', `Depth stretch (x${notUsed})`, set.depthStretch ?? set.exaggeration],
     ['shoreMm', 'Shoreline line size (mm, 0 for none)', set.shoreMm ?? 0],
     ['shoreRidge', 'Shoreline as a ridge (1) or a groove (0)', set.shoreRidge ? 1 : 0],
     ['bottomLabel', 'Label cut into the underside (1 yes, 0 no)', set.label ? 1 : 0],
@@ -1794,7 +1796,7 @@ export function unprintable(text = '') {
  * then the marks' key (set.keyLines, "1 NAME" each, from keyLines), then
  * with set.label the centre, the ground covered, and the height stretch,
  * with the depth stretch when the sea floor has its own (or, on a population
- * print, what its tallest point is worth: set.peakDensity). wrap is the line
+ * print, how high its peak stands and what it is worth: density.densityLabel). wrap is the line
  * the coordinates are on, or null without them.
  */
 export function labelLines(centre, set, piece = null) {
@@ -1816,7 +1818,7 @@ function infoLines(centre, set) {
       : `${set.sideKm} KM ${shape.toUpperCase()}`;
   const lines = [`${deg(centre.lat, 'N', 'S')} ${deg(centre.lon, 'E', 'W')}`, ground,
     set.surface !== 'population' ? `VERTICAL ×${set.exaggeration}`
-      : `${set.tallMm} MM: ${Number((set.peakDensity || 0).toPrecision(2)).toLocaleString('en-US')} PEOPLE/KM2`];
+      : `${+(set.peakMm ?? set.tallMm).toFixed(1)} MM: ${Number((set.peakDensity || 0).toPrecision(2)).toLocaleString('en-US')} PEOPLE/KM2`];
   if (set.seaFloorM > 0 && set.depthStretch !== set.exaggeration) lines.push(`DEPTH ×${set.depthStretch}`);
   if (set.bearing) lines.push(`TOP FACES ${((set.bearing % 360) + 360) % 360}°`);
   return lines;
@@ -4918,7 +4920,9 @@ export function riverLines(osm, frame) {
  * source. So a channel only ever steps down, however the elevation data
  * wobbles under it. Where rivers share a point (one joining another, or a
  * river drawn in several ways), the lowest level reaching it goes on down
- * each of them. Points in skip (the lakes and wide rivers, sunk on their own)
+ * each of them. With local set the bed (or ridge) goes by the ground at each
+ * point instead: people don't thin out downstream as land falls, so the
+ * lowest since the source would be a trench through every city. Points in skip (the lakes and wide rivers, sunk on their own)
  * and at or under sea level (heights in metres, at most 0) are left alone,
  * and no point is left with less than minMm of model under it. A negative
  * depthMm raises the river that far over the same level instead, as a ridge,
@@ -4926,7 +4930,7 @@ export function riverLines(osm, frame) {
  * Uint8Array with a 1 for each point cut, and the length of river on the grid
  * in km.
  */
-export function carveRivers(mm, rivers, n, { widthMm, mmPerMetre, depthMm, skip = null, heights = null, minMm = 0.6 }) {
+export function carveRivers(mm, rivers, n, { widthMm, mmPerMetre, depthMm, skip = null, heights = null, minMm = 0.6, local = false }) {
   const step = widthMm / (n - 1);
   const inside = (x, y) => x >= 0 && x <= widthMm && y >= 0 && y <= widthMm;
   let lengthMm = 0;
@@ -4951,7 +4955,8 @@ export function carveRivers(mm, rivers, n, { widthMm, mmPerMetre, depthMm, skip 
   });
   // The lowest level reaching each shared point, carried on until nothing lowers.
   const level = new Map();
-  for (let pass = 0, changed = true; changed && pass < 100; pass++) {
+  if (local) for (const line of lines) for (const p of line) p.run = p.ground;
+  for (let pass = 0, changed = !local; changed && pass < 100; pass++) {
     changed = false;
     for (const line of lines) {
       let run = Infinity;

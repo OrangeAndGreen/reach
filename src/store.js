@@ -1,5 +1,5 @@
-// store.js - what Reach keeps between visits in IndexedDB: elevation tiles
-// and OpenStreetMap cells. Where the browser won't open a database (a private
+// store.js - what Reach keeps between visits in IndexedDB: elevation tiles,
+// population tiles and OpenStreetMap cells. Where the browser won't open a database (a private
 // window, blocked site data) every call quietly finds nothing and saves nothing.
 
 const NAME = 'reach';
@@ -9,13 +9,20 @@ function db() {
   if (!opened) {
     opened = new Promise((resolve) => {
       try {
-        const req = indexedDB.open(NAME, 1);
-        req.onupgradeneeded = () => {
+        const req = indexedDB.open(NAME, 2);
+        req.onupgradeneeded = (e) => {
           // a tile is { blob, savedAt }, so the oldest can go first; an OSM cell is { elements, readAt }
-          req.result.createObjectStore('tiles').createIndex('savedAt', 'savedAt');
-          req.result.createObjectStore('osm');
+          if (e.oldVersion < 1) {
+            req.result.createObjectStore('tiles').createIndex('savedAt', 'savedAt');
+            req.result.createObjectStore('osm');
+          }
+          if (e.oldVersion < 2) req.result.createObjectStore('people').createIndex('savedAt', 'savedAt');
         };
-        req.onsuccess = () => resolve(req.result);
+        req.onsuccess = () => {
+          // a newer Reach in another tab may need to change the database: let go of it
+          req.result.onversionchange = () => { req.result.close(); opened = Promise.resolve(null); };
+          resolve(req.result);
+        };
         req.onerror = () => resolve(null);
         req.onblocked = () => resolve(null);
       } catch { resolve(null); }

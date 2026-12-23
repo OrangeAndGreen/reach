@@ -105,8 +105,8 @@ when the sun reaches it. Four tools on one map:
   the picked date in each one's description and ExtendedData.
 
 Reach keeps what it reads between visits, in the browser's IndexedDB, so a
-place you come back to costs no new download: the elevation and population tiles (up to 3,000,
-the oldest dropped first; they never change), and OpenStreetMap's buildings and
+place you come back to costs no new download: the elevation tiles (up to 3,000) and population tiles
+(up to 600, about 160 MB), the oldest of each dropped first, as they never change, and OpenStreetMap's buildings and
 roads, lakes and rivers by map cell (buildings in cells about 450 m across at Boston, roads and water 3.6
 km), read again after 90 days. A lake is kept cut to each cell, so a print on
 Lake Michigan's shore keeps its own few km of shoreline, not the whole lake. A print that moves, grows or turns asks Overpass
@@ -187,10 +187,17 @@ ES modules, which is why it needs the little server rather than file://.
   the land within 1.2 mm of it on the model, weighted to the middle, so a
   crowded block prints as a tower and not a needle; the figures in the table are
   those averages, so a smaller print of the same city reads a higher peak.
+  On a print over 500 km the 1.2 mm is held at every latitude. The 100 m grid lacks whole blocks of land
+  (Denver, Beijing, some of New Jersey), sent as no data like the sea. The 1 km grid can't just fill every
+  gap, as its cells cover the rivers they straddle: a gap is a hole only where the 1 km grid has data more than
+  4 zoom-8 pixels (about 2 km) from any 100 m data. A hole is read from the 1 km grid, softer, and blended
+  over the next 2 km outside so its edge doesn't show; other gaps stay water.
+  A narrow river follows the surface at its own depth here, rather than only stepping down as it does on terrain.
   WorldPop has no data on the sea, big lakes and wide rivers, and that is what
   prints as water; it counts neither as people nor as empty ground, so a
   crowded shore keeps its height. The tallest point sets the scale, but never
-  for less than 100 people per km², so a desert stays nearly flat. Two separate
+  for less than 100 people per km², so a desert stays nearly flat on Root and low on Log
+  (3 people per km² stand 3.5 or 6 mm of 20); the label underneath gives the height the peak really has. Two separate
   prints each have their own scale; the pieces of one set share it. WorldPop
   estimates where people sleep within each census area from land cover, lights and roads, so
   an office district reads low and single blocks are rough.

@@ -304,34 +304,30 @@ async function limited(fn) {
   try { return await fn(); } finally { inFlight--; waiting.shift()?.(); }
 }
 
-/** The most elevation and population tiles kept between visits (a few hundred MB, as most are elevation); past it the oldest go first. */
-const TILES_KEPT = 3000;
-let tilesKept = null, keptTimer = 0;
-/**
- * One tile's file, from those kept between visits or else fetched and kept: an
- * elevation tile's PNG unless url names another. The tiles don't change, so a
- * kept one never goes stale. check, if given, throws on a reply not worth keeping.
- */
-async function tileBlob(key, url = TERRARIUM(...key.split('/')), check = null) {
+/** The most elevation tiles ('tiles', a few hundred MB) and population tiles ('people', 270 KB each) kept between visits; past it the oldest go first. */
+const TILES_KEPT = { tiles: 3000, people: 600 };
+const tilesKept = { tiles: null, people: null };
+let keptTimer = 0;
+/** One elevation tile's PNG, from those kept between visits or else fetched and kept. The tiles don't change, so a kept one never goes stale. */
+async function tileBlob(key) {
   const saved = await store.get('tiles', key);
   if (saved?.blob) return saved.blob;
   const blob = await limited(async () => {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`${check ? 'population' : 'elevation'} tile ${key}: ${res.status}`);
+    const res = await fetch(TERRARIUM(...key.split('/')));
+    if (!res.ok) throw new Error(`elevation tile ${key}: ${res.status}`);
     return res.blob();
   });
-  await check?.(blob);
-  keepTile(key, blob);
+  keepTile('tiles', key, blob);
   return blob;
 }
 
-async function keepTile(key, blob) {
-  if (!(await store.putMany('tiles', [[key, { blob, savedAt: Date.now() }]]))) return;
-  tilesKept = (tilesKept ?? await store.count('tiles')) + 1;
-  if (tilesKept > TILES_KEPT) {
-    const drop = Math.round(TILES_KEPT / 10);
-    tilesKept -= drop;
-    await store.dropOldest('tiles', 'savedAt', drop);
+async function keepTile(kind, key, blob) {
+  if (!(await store.putMany(kind, [[key, { blob, savedAt: Date.now() }]]))) return;
+  tilesKept[kind] = (tilesKept[kind] ?? await store.count(kind)) + 1;
+  if (tilesKept[kind] > TILES_KEPT[kind]) {
+    const drop = Math.round(TILES_KEPT[kind] / 10);
+    tilesKept[kind] -= drop;
+    await store.dropOldest(kind, 'savedAt', drop);
   }
   clearTimeout(keptTimer);
   keptTimer = setTimeout(showKept, 1000); // once a run of tiles settles, not for each
@@ -358,17 +354,44 @@ function elevationTile(z, x, y, coarse = false) {
   return tileCache.get(key);
 }
 
-/** People per km2 on one tile, as density.parseDensityTile gives them. */
-function densityTile(z, x, y) {
-  const key = `people/${density.DENSITY_YEAR}/${z}/${x}/${y}`;
+/**
+ * One tile of one of WorldPop's two grids just as it was sent, holes and all
+ * (density.parseDensityTile), kept between visits like the elevation's.
+ */
+function densityReply(service, z, x, y) {
+  const key = `${density.DENSITY_YEAR}/${service}/${z}/${x}/${y}`;
   if (!tileCache.has(key)) {
-    const read = async (blob) => density.parseDensityTile(await blob.arrayBuffer());
-    const p = tileBlob(key, density.densityTileUrl(z, x, y), read).then(read);
+    const p = (async () => {
+      const saved = await store.get('people', key);
+      if (saved?.blob) return density.parseDensityTile(await saved.blob.arrayBuffer());
+      const blob = await limited(async () => {
+        let res;
+        try {
+          res = await fetch(density.densityTileUrl(z, x, y, service), { signal: AbortSignal.timeout(60000) });
+        } catch { throw new Error("WorldPop can't be reached"); }
+        if (!res.ok) throw new Error(`WorldPop can't be reached: it answered ${res.status}`);
+        return res.blob();
+      });
+      const people = density.parseDensityTile(await blob.arrayBuffer()); // throws on a reply not worth keeping
+      keepTile('people', key, blob);
+      return people;
+    })();
     p.catch(() => tileCache.delete(key));
     tileCache.set(key, p);
     if (tileCache.size > 600) tileCache.delete(tileCache.keys().next().value);
   }
   return tileCache.get(key);
+}
+
+/** People per km2 on one tile, NaN on water, the 100 m grid's holes filled from the 1 km one (density.holeWeights). */
+async function densityTile(z, x, y) {
+  const service = density.densityService(z);
+  if (service === '1km') return densityReply(service, z, x, y);
+  const read = async (from) => new Map(await Promise.all(density.holeTiles({ z, x, y })
+    .map(async (t) => [`${t.z}/${t.x}/${t.y}`, await densityReply(from, t.z, t.x, t.y)])));
+  const [people, fine, coarse] = await Promise.all([densityReply('100m', z, x, y), read('100m'), read('1km')]);
+  const weights = density.holeWeights({ z, x, y }, fine, coarse);
+  return weights ? density.fillHoles(people, await densityReply('1km', z, x, y), weights) : people;
 }
 
 /** Calls visit(lon, lat, metres) for every pixel of every tile, with progress. */
@@ -1324,7 +1347,7 @@ async function readPrintGrid(frame, centre, set, z, run, what) {
   let done = 0;
   await Promise.all(list.map(async (t) => {
     tiles.set(`${t.z}/${t.x}/${t.y}`, await elevationTile(t.z, t.x, t.y, core.keepsIslands(frame, z)));
-    if (run === modelRun) progress('print', `Reading the ${what}: tile ${++done} of ${list.length}`, done / list.length);
+    if (run === modelRun && run !== failedRun) progress('print', `Reading the ${what}: tile ${++done} of ${list.length}`, done / list.length);
   }));
   if (run !== modelRun) return null;
   const at = core.pixelSampler(tiles, z);
@@ -1333,13 +1356,13 @@ async function readPrintGrid(frame, centre, set, z, run, what) {
 
 /** People per km2 at the same points, NaN on water, softened to what prints (density.js). Null when a newer build has started. */
 async function readDensityGrid(frame, set, z, pixel, run, what) {
-  const pixels = core.gridPixels(frame, set.cells, z, set.widthMm), radius = density.softenPixels(set, pixel);
+  const pixels = core.gridPixels(frame, set.cells, z, set.widthMm), radius = density.softenRadius(set, pixel, z, frame.projected);
   const list = density.densityTiles(pixels, z, radius);
   const tiles = new Map();
   let done = 0;
   await Promise.all(list.map(async (t) => {
     tiles.set(`${t.z}/${t.x}/${t.y}`, await densityTile(t.z, t.x, t.y));
-    if (run === modelRun) progress('print', `Reading the ${what}: tile ${++done} of ${list.length}`, done / list.length);
+    if (run === modelRun && run !== failedRun) progress('print', `Reading the ${what}: tile ${++done} of ${list.length}`, done / list.length);
   }));
   return run === modelRun ? density.densityGrid(tiles, pixels, z, radius) : null;
 }
@@ -1397,15 +1420,15 @@ async function osmArea(kind, bounds, onFetch) {
 
 /** The line under the Print tool that says how much is kept between visits. */
 async function showKept() {
-  const [tiles, cells] = await Promise.all([store.count('tiles'), store.count('osm')]);
-  tilesKept = tiles;
-  $('kept-text').textContent = tiles || cells
-    ? `Kept for next time: ${tiles.toLocaleString()} map tile${tiles === 1 ? '' : 's'} and ${cells.toLocaleString()} OpenStreetMap area${cells === 1 ? '' : 's'}.`
+  const [tiles, people, cells] = await Promise.all(['tiles', 'people', 'osm'].map(store.count));
+  Object.assign(tilesKept, { tiles, people });
+  $('kept-text').textContent = tiles || people || cells
+    ? `Kept for next time: ${tiles.toLocaleString()} elevation tile${tiles === 1 ? '' : 's'}${people ? `, ${people.toLocaleString()} population tile${people === 1 ? '' : 's'}` : ''} and ${cells.toLocaleString()} OpenStreetMap area${cells === 1 ? '' : 's'}.`
     : 'Nothing kept for next time yet.';
-  $('kept-clear').hidden = !(tiles || cells);
+  $('kept-clear').hidden = !(tiles || people || cells);
 }
 $('kept-clear').addEventListener('click', async () => {
-  await Promise.all([store.clear('tiles'), store.clear('osm')]);
+  await Promise.all(['tiles', 'people', 'osm'].map(store.clear));
   osmCache.clear();
   showKept();
 });
@@ -1413,6 +1436,7 @@ showKept();
 try { navigator.storage?.persist?.(); } catch { /* best effort */ }
 
 let modelRun = 0;
+let failedRun = 0; // a build whose tiles still on their way say nothing over its error
 /** The edge skew past which a print says its square isn't square on the ground. */
 const SKEW_WARN = 0.05;
 async function buildModel() {
@@ -1577,7 +1601,7 @@ async function buildModel() {
         let rivers = { mm: scaled.mm, mask: none, km: 0 };
         if (level.narrow) {
           rivers = core.carveRivers(scaled.mm, core.riverLines(waterReply.osm, piece.frame), n,
-            { widthMm: set.widthMm, mmPerMetre: scaled.mmPerMetre, depthMm: -level.narrow, skip: areas, heights });
+            { widthMm: set.widthMm, mmPerMetre: scaled.mmPerMetre, depthMm: -level.narrow, skip: areas, heights, local: people });
         }
         let mm = rivers.mm;
         if (level.lakes) mm = core.carveWater(mm, lakes, n, -level.lakes);
@@ -1682,7 +1706,7 @@ async function buildModel() {
         for (const p of markTris) extra.push(p);
         marks.triangles = markTris.length / 3;
       }
-      const { lines, wrap } = core.labelLines(centre, { ...set, keyLines: marks?.keyLines || [], peakDensity: span?.high }, split ? piece.name : null);
+      const { lines, wrap } = core.labelLines(centre, { ...set, keyLines: marks?.keyLines || [], ...(people && density.densityLabel(set, span.high)) }, split ? piece.name : null);
       const labelFor = (notch) => (lines.length ? core.bottomLabel(lines, scaled.mm, n, set.widthMm, outline, set.bearing, wrap, notch, set.invert) : null);
       // With a notch, the label waits for the centre of mass, which the mesh builders find from the solid.
       let label = set.balance ? null : labelFor(null), balance = null;
@@ -1759,6 +1783,8 @@ async function buildModel() {
     $('print-stl').disabled = false;
     $('print-kml').disabled = false;
   } catch (err) {
+    if (run !== modelRun) return;
+    failedRun = run;
     status('print', `Couldn't build the model (${err.message}).`, true);
   } finally {
     if (run === modelRun) $('print-run').disabled = false;
@@ -3184,7 +3210,7 @@ $('print-candidate').addEventListener('change', () => {
     stretchWas = null;
   }
   setPrintCentre(c.centre);
-  const extras = [c.seaFloorM && 'the sea floor to full depth', c.buildings && 'buildings', c.exaggeration != null && `stretch × ${c.exaggeration}`].filter(Boolean);
+  const extras = [c.seaFloorM && 'the sea floor to full depth', c.buildings && 'buildings', c.exaggeration != null && !onPeople() && `stretch × ${c.exaggeration}`].filter(Boolean);
   const hint = $('print-candidate-hint');
   hint.textContent = `${candidate.note} Set to ${core.formatSide(c.sideKm, state.units)} across${extras.length ? `, with ${extras.join(' and ')}` : ''}.`;
   hint.hidden = false;
