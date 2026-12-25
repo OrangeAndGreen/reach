@@ -2081,19 +2081,18 @@ function showFixedHint(built = !$('print-run').disabled && failedRun !== modelRu
   if (el.hidden) return;
   const set = printSettings();
   const times = set.densityScale === 'log' ? 10 : 4, less = times === 10 ? 'a tenth' : 'a quarter';
+  const ground = (m) => core.formatSide(+(m / 1000).toFixed(3), state.units), usual = ground(density.DENSITY_FIXED_SOFT_M);
   const mm = (d) => `${+density.densityMm(d, set, 0).toFixed(1)} mm`;
   const softM = density.softenMetres({ ...set, sideKm: set.sideKm / set.cols }), wide = softM > density.DENSITY_FIXED_SOFT_M;
   let text = `${fixedLabel(set.fixedDensity)} stand ${core.DENSITY_FIXED_MM} mm over empty land on every print. It isn't so many people to each mm: ${times} times as many stand ${mm(set.fixedDensity * times)} and ${less} as many ${mm(set.fixedDensity / times)}. `
-    + `Two prints with this number and the same Density to height compare by height over empty land${wide ? '. ' : ', whatever their size, detail or base. '}`;
+    + `Two prints with this number and the same Density to height compare by height over empty land${wide ? '. ' : `, whatever their size, detail or base, as long as neither covers more ground for its width than ${ground(density.DENSITY_FIXED_M_PER_MM * 120)} across 120 mm. `}`;
   text += wide
-    ? `This one covers so much ground for its width that its people are averaged over ${core.formatDistance(softM / 1000, state.units)} around each point, not the usual ${density.DENSITY_FIXED_SOFT_M} m, so its peaks read lower: compare it with prints at the same map scale. `
-    : `People are averaged over ${density.DENSITY_FIXED_SOFT_M} m around each point, so a small print is smoother than a fitted one. `;
+    ? `This one covers so much ground for its width that its people are averaged over ${ground(softM)} around each point, not the usual ${usual}, so its peaks read lower: compare it with prints at the same map scale. `
+    : `People are averaged over ${usual} around each point, so a small print is smoother than a fitted one. `;
   const people = built && state.model?.set.fixedDensity ? state.model.people : null;
   if (people) {
-    const peakMm = density.densityMm(people.high, state.model.set, people.high), note = density.fixedHeightNote(peakMm);
-    text += `The tallest point here stands ${peakMm.toFixed(1)} mm over empty land. `;
-    if (note === 'flat') text += 'That is nearly flat: a smaller number stands taller, if the other prints use it too.';
-    if (note === 'tall') text += 'That is tall for a print, with thin towers, and nothing is cut off: a larger number stands lower, if the other prints use it too.';
+    const peakMm = density.densityMm(people.high, state.model.set, people.high);
+    text += `The tallest point here stands ${peakMm.toFixed(1)} mm over empty land. ${density.fixedHeightAdvice(state.model.set, people.high)}`;
   }
   el.textContent = text.trim();
 }

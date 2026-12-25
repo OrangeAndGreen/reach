@@ -342,7 +342,7 @@ test('fixedHeightNote tells a nearly flat print and a very tall one', () => {
 
 /** One place on a print made as app.js makes it, from the same made-up city: { over: mm over empty land there, land: mm of empty land over the bed }. */
 function printed(change) {
-  const set = { ...fixed, pitchMm: 0.6, ...change }, centre = { lat: 40, lon: -100 };
+  const set = { ...fixed, pitchMm: 0.6, ...change }, centre = { lat: change.lat ?? 40, lon: -100 };
   set.cells = core.gridCells(set.widthMm, set.pitchMm);
   const { frame } = core.piecePlan(centre, set).pieces[0], z = density.densityZoom(centre, set, [frame]);
   const pixels = core.gridPixels(frame, set.cells, z, set.widthMm), radius = density.softenRadius(set, core.pixelMetres(centre.lat, z), z, false);
@@ -411,10 +411,50 @@ test('a fixed scale round-trips through the KML, and a file without one fits the
 test("a fixed scale's label is the same on every print, and its key gives real heights", () => {
   const set = { ...saved, ...fixed, label: true };
   const lineFor = (high) => core.labelLines(centre, { ...set, ...density.densityLabel(set, high) }).lines.find((l) => l.includes('PEOPLE'));
-  assert.equal(lineFor(400), '10 MM: 5,000 PEOPLE/KM2 ROOT');
+  assert.equal(lineFor(400), '10 MM: 5,000 PEOPLE/KM2');
+  const { lines } = core.labelLines(centre, set);
+  assert.equal(lines[lines.indexOf(lineFor(400)) + 1], 'ROOT SCALE');
   assert.equal(lineFor(70000), lineFor(400));
   assert.deepEqual(core.unprintable(lineFor(400)), []);
   const key = density.densityKey(set, 20000);
   assert.deepEqual(key.map(([d]) => d), [10, 100, 1000, 10000, 20000]);
   near(key.at(-1)[1], 20, 1e-9);
+});
+
+test('a place at another latitude stands as high at any size, though the zoom may differ', () => {
+  const same = printed({ lat: 52 });
+  near(same.over, printed({}).over, 0.5); // the same city, at 40 degrees
+  for (const change of [{ sideKm: 5 }, { sideKm: 40 }, { pitchMm: 1 }, { widthMm: 250, pitchMm: 1 }]) near(printed({ lat: 52, ...change }).over, same.over, 0.3);
+});
+
+test("a fixed scale's label fits wherever a fitted one does, 80 mm models too", () => {
+  const n = 81, thick = new Array(n * n).fill(10);
+  for (const widthMm of [80, 120]) for (const shape of ['square', 'circle']) for (const densityScale of ['root', 'log']) for (const fixedDensity of [0, ...core.DENSITY_FIXED]) {
+    const set = { ...fixed, widthMm, shape, densityScale, fixedDensity, label: true };
+    const { lines, wrap } = core.labelLines(centre, { ...set, ...density.densityLabel(set, 20000) });
+    const label = core.bottomLabel(lines, thick, n, widthMm, shape === 'square' ? null : core.shapeOutline(shape, widthMm, set), 0, wrap);
+    assert.equal(label.why, undefined, `${shape} ${widthMm} mm ${fixedDensity}: ${label.why}`);
+  }
+});
+
+test('past its limit a fixed scale reads about the zoom a fitted print does, whatever the detail', () => {
+  const at = (set) => density.densityZoom({ lat: 40, lon: -100 }, { sideKm: 500, widthMm: 250, fixedDensity: 5000, ...set }, []);
+  assert.equal(at({ cells: 417 }), at({ cells: 417, fixedDensity: 0 }));
+  assert.equal(at({ cells: 251 }), at({ cells: 626 }));
+  near(density.DENSITY_FIXED_M_PER_MM * 120, 50000, 1e-6);
+});
+
+test('advice on a fixed height never asks for a number the menu lacks', () => {
+  const advice = (fixedDensity, high) => density.fixedHeightAdvice({ densityScale: 'root', fixedDensity }, high);
+  assert.match(advice(5000, 100), /nearly flat: a smaller number/);
+  assert.match(advice(1000, 30), /nearly flat, and no smaller number/);
+  assert.match(advice(5000, 0), /Nobody lives here/);
+  assert.match(advice(1000, 70000), /nothing is cut off: a larger number/);
+  assert.match(advice(20000, 1e6), /nothing is cut off\.$/);
+  assert.equal(advice(5000, 20000), '');
+});
+
+test("a fixed print's KML says its base goes under the water's level", () => {
+  assert.match(core.printKml({ centre, set: { ...saved, fixedDensity: 5000 } }), /Base under the level water lies at/);
+  for (const set of [saved, { ...saved, surface: 'terrain', fixedDensity: 5000 }]) assert.match(core.printKml({ centre, set }), /Base under the lowest point/);
 });

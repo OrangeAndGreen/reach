@@ -1354,7 +1354,7 @@ export function printKml({ centre, set, model = null, stlFile = '', made = new D
       ['densityTallMm', `Tallest point over empty land (mm${set.fixedDensity ? ', not used on a fixed scale' : ''})`, set.tallMm],
       ['densityFixed', `Fixed scale: people per km² at ${DENSITY_FIXED_MM} mm over empty land (0 fits the tallest point instead)`, set.fixedDensity ?? 0],
     ] : []),
-    ['baseMm', 'Base under the lowest point (mm)', set.baseMm],
+    ['baseMm', people && set.fixedDensity ? 'Base under the level water lies at, just below empty land (mm)' : 'Base under the lowest point (mm)', set.baseMm],
     ['seaFloorM', 'Sea floor down to (m, 0 cuts it at sea level)', set.seaFloorM ?? 0],
     ['depthStretch', `Depth stretch (x${notUsed})`, set.depthStretch ?? set.exaggeration],
     ['shoreMm', 'Shoreline line size (mm, 0 for none)', set.shoreMm ?? 0],
@@ -1830,8 +1830,10 @@ function infoLines(centre, set) {
       : `${set.sideKm} KM ${shape.toUpperCase()}`;
   const lines = [`${deg(centre.lat, 'N', 'S')} ${deg(centre.lon, 'E', 'W')}`, ground,
     set.surface !== 'population' ? `VERTICAL ×${set.exaggeration}`
-      : set.fixedDensity ? `${DENSITY_FIXED_MM} MM: ${set.fixedDensity.toLocaleString('en-US')} PEOPLE/KM2 ${set.densityScale.toUpperCase()}`
+      : set.fixedDensity ? `${DENSITY_FIXED_MM} MM: ${set.fixedDensity.toLocaleString('en-US')} PEOPLE/KM2`
       : `${+(set.peakMm ?? set.tallMm).toFixed(1)} MM: ${Number((set.peakDensity || 0).toPrecision(2)).toLocaleString('en-US')} PEOPLE/KM2`];
+  // a line of its own, as beside the number it is too long for an 80 mm model
+  if (set.surface === 'population' && set.fixedDensity) lines.push(`${set.densityScale.toUpperCase()} SCALE`);
   if (set.seaFloorM > 0 && set.depthStretch !== set.exaggeration) lines.push(`DEPTH ×${set.depthStretch}`);
   if (set.bearing) lines.push(`TOP FACES ${((set.bearing % 360) + 360) % 360}°`);
   return lines;

@@ -1,7 +1,7 @@
 // density.js - the population density surface: WorldPop's grid read as map
 // tiles, softened to what a printer can draw, and turned into heights a print
 // takes in place of the terrain's. Pure: app.js does the fetching.
-import { pixelMetres, pixelTiles, printZoom, tileToLonLat, DENSITY_FIXED_MM, DENSITY_SCALES } from './core.js';
+import { pixelMetres, pixelTiles, printZoom, tileToLonLat, DENSITY_FIXED, DENSITY_FIXED_MM, DENSITY_SCALES } from './core.js';
 
 const SERVICE = 'https://worldpop.arcgis.com/arcgis/rest/services/WorldPop_Population_Density_';
 /** The year read, WorldPop's latest here, as the service's time (ms). */
@@ -170,13 +170,19 @@ export function softenMetres({ sideKm, widthMm, fixedDensity }) {
 /** softenMetres as tile pixels, at pixelM a pixel. */
 export const softenPixels = (set, pixelM) => softenMetres(set) / pixelM;
 
+/** The most ground to a mm of model (m) a fixed scale prints at DENSITY_FIXED_SOFT_M: 417 m, 50 km across 120 mm. */
+export const DENSITY_FIXED_M_PER_MM = DENSITY_FIXED_SOFT_M / DENSITY_SOFT_MM;
+
 /**
  * The zoom a print's people are read at: as fine as its grid, as the terrain
  * is. On a fixed scale it follows the ground averaged over and not the grid,
- * so a small or coarse print reads the same people as a big fine one.
+ * so a small or coarse print reads the same people as a big fine one: as fine
+ * as the data within DENSITY_FIXED_SOFT_M, and past it, where only prints at
+ * one map scale compare, half the averaging, about what a fitted print reads.
  */
 export function densityZoom(centre, set, frames) {
-  const cells = set.fixedDensity ? Math.ceil((set.sideKm * 1000) / (softenMetres(set) / 5)) : set.cells;
+  const softM = softenMetres(set), spacingM = softM > DENSITY_FIXED_SOFT_M ? softM / 2 : DENSITY_FIXED_SOFT_M / 5;
+  const cells = set.fixedDensity ? Math.ceil((set.sideKm * 1000) / spacingM) : set.cells;
   return Math.min(printZoom(centre, set.sideKm, cells, undefined, frames), DENSITY_ZOOM_MAX);
 }
 
@@ -322,6 +328,19 @@ export const DENSITY_TOWER_MM = 60;
 
 /** What to watch for in a fixed scale's tallest point: 'flat', 'tall' or null. It is only told, never capped, as a cap would break the comparison. */
 export const fixedHeightNote = (peakMm) => (peakMm < DENSITY_FLAT_MM ? 'flat' : peakMm > DENSITY_TOWER_MM ? 'tall' : null);
+
+/** fixedHeightNote in words for a print whose most crowded point is high, with what to change only where the menu has it, or ''. */
+export function fixedHeightAdvice(set, high) {
+  const note = fixedHeightNote(densityMm(high, set, high));
+  if (note === 'flat') {
+    if (!high) return 'Nobody lives here in the data, so it is flat at any number.';
+    return `That is nearly flat${set.fixedDensity > Math.min(...DENSITY_FIXED) ? ': a smaller number stands taller, if the other prints use it too' : ', and no smaller number is offered'}.`;
+  }
+  if (note === 'tall') {
+    return `That is tall for a print, with thin towers, and nothing is cut off${set.fixedDensity < Math.max(...DENSITY_FIXED) ? ': a larger number stands lower, if the other prints use it too' : ''}.`;
+  }
+  return '';
+}
 
 /**
  * A density grid as the metres core.printHeights takes, at a height stretch

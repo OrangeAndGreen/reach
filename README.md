@@ -44,7 +44,8 @@ when the sun reaches it. Four tools on one map:
   print, or Fixed, to compare prints, where so many people per km² (5,000 at
   first) stand 10 mm over empty land on every print, in place of Tallest point.
   Two cities printed at the same number and the same Density to height then
-  compare by height; a note gives the tallest point in mm and says when it is
+  compare by height, as long as neither covers more ground for its width than
+  50 km across 120 mm; a note gives the tallest point in mm and says when it is
   nearly flat (under 2 mm) or very tall (over 60 mm), but nothing is cut off.
   Water lies 0.8 mm under empty land. Roads, lakes and rivers,
   tracks, bins, marks, the shoreline, pieces and Invert all work on it;
