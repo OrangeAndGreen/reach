@@ -1,7 +1,7 @@
 // density.js - the population density surface: WorldPop's grid read as map
 // tiles, softened to what a printer can draw, and turned into heights a print
 // takes in place of the terrain's. Pure: app.js does the fetching.
-import { pixelMetres, pixelTiles, tileToLonLat, DENSITY_SCALES } from './core.js';
+import { pixelMetres, pixelTiles, printZoom, tileToLonLat, DENSITY_FIXED_MM, DENSITY_SCALES } from './core.js';
 
 const SERVICE = 'https://worldpop.arcgis.com/arcgis/rest/services/WorldPop_Population_Density_';
 /** The year read, WorldPop's latest here, as the service's time (ms). */
@@ -152,14 +152,39 @@ export function fillHoles(fine, coarse, weights) {
 /** How far either side of a point (mm on the model) people are averaged over, so a crowded block is a tower wide enough to print and not a needle. */
 export const DENSITY_SOFT_MM = 1.2;
 
-/** DENSITY_SOFT_MM as tile pixels, for a print widthMm across sideKm of ground at pixelM a pixel. */
-export const softenPixels = ({ sideKm, widthMm }, pixelM) => (DENSITY_SOFT_MM * sideKm * 1000) / widthMm / pixelM;
+/**
+ * How far either side (m on the ground) a print on a fixed scale averages
+ * instead. The averaging sets how high a peak reads (Miami's is 98,000 people
+ * per km2 on a 5 km print and 41,000 on a 20 km one at DENSITY_SOFT_MM), so
+ * prints compare only when they average over the same ground. 500 m is about
+ * a km2 around each point, and what 50 km across 120 mm needs to print.
+ */
+export const DENSITY_FIXED_SOFT_M = 500;
+
+/** How far either side of a point its people are averaged over, in metres on the ground. On a fixed scale DENSITY_FIXED_SOFT_M, unless that is too fine to print. */
+export function softenMetres({ sideKm, widthMm, fixedDensity }) {
+  const printable = (DENSITY_SOFT_MM * sideKm * 1000) / widthMm;
+  return fixedDensity ? Math.max(DENSITY_FIXED_SOFT_M, printable) : printable;
+}
+
+/** softenMetres as tile pixels, at pixelM a pixel. */
+export const softenPixels = (set, pixelM) => softenMetres(set) / pixelM;
+
+/**
+ * The zoom a print's people are read at: as fine as its grid, as the terrain
+ * is. On a fixed scale it follows the ground averaged over and not the grid,
+ * so a small or coarse print reads the same people as a big fine one.
+ */
+export function densityZoom(centre, set, frames) {
+  const cells = set.fixedDensity ? Math.ceil((set.sideKm * 1000) / (softenMetres(set) / 5)) : set.cells;
+  return Math.min(printZoom(centre, set.sideKm, cells, undefined, frames), DENSITY_ZOOM_MAX);
+}
 
 /**
  * The softening's radius in pixels at each pixel row y of zoom z, as a
  * function of it. A pixel covers less ground away from the equator, so on a
  * projected print, which can run from one to the pole, the radius grows to
- * stay DENSITY_SOFT_MM on the model. A print even in degrees keeps the one at
+ * stay the same on the model (DENSITY_SOFT_MM, or a fixed scale's more). A print even in degrees keeps the one at
  * its middle (pixelM).
  */
 export function softenRadius(set, pixelM, z, projected) {
@@ -281,17 +306,37 @@ export function densityShare(d, peak, scale = 'root') {
 }
 
 /**
+ * How far d people per km2 stand over empty land (mm) on a print whose most
+ * crowded point is high: a share of tallMm, or with a fixedDensity, the same
+ * on every print, that many people per km2 at DENSITY_FIXED_MM and the rest
+ * by the density scale, with no cap.
+ */
+export function densityMm(d, { densityScale, tallMm, fixedDensity }, high) {
+  return fixedDensity ? DENSITY_FIXED_MM * densityShare(d, fixedDensity, densityScale) : tallMm * densityShare(d, high, densityScale);
+}
+
+/** A fixed scale's tallest point under this (mm) is a nearly flat print: a few layers. */
+export const DENSITY_FLAT_MM = 2;
+/** And over this (mm) it is a slow print of thin towers. */
+export const DENSITY_TOWER_MM = 60;
+
+/** What to watch for in a fixed scale's tallest point: 'flat', 'tall' or null. It is only told, never capped, as a cap would break the comparison. */
+export const fixedHeightNote = (peakMm) => (peakMm < DENSITY_FLAT_MM ? 'flat' : peakMm > DENSITY_TOWER_MM ? 'tall' : null);
+
+/**
  * A density grid as the metres core.printHeights takes, at a height stretch
  * of 1: water at 0, as the sea is, and land above it, empty land
- * DENSITY_LAND_MM up on the model and the tallest point tallMm over that. So
+ * DENSITY_LAND_MM up on the model and the people over that (densityMm). So
  * whatever a print does with the sea and the land (the shoreline, roads,
- * lakes, a stamp) works on it unchanged. lowM is what the base goes under.
+ * lakes, a stamp) works on it unchanged. lowM is what the base goes under: on
+ * a fixed scale the water's level even without water, so empty land is as
+ * high on every print with the same base.
  */
-export function densityHeights(grid, { sideKm, widthMm, densityScale, tallMm }, { high, water }) {
-  const metresPerMm = (sideKm * 1000) / widthMm;
+export function densityHeights(grid, set, { high, water }) {
+  const metresPerMm = (set.sideKm * 1000) / set.widthMm;
   return {
-    heights: grid.map((d) => (Number.isNaN(d) ? 0 : (DENSITY_LAND_MM + tallMm * densityShare(d, high, densityScale)) * metresPerMm)),
-    lowM: water ? 0 : DENSITY_LAND_MM * metresPerMm,
+    heights: grid.map((d) => (Number.isNaN(d) ? 0 : (DENSITY_LAND_MM + densityMm(d, set, high)) * metresPerMm)),
+    lowM: water || set.fixedDensity ? 0 : DENSITY_LAND_MM * metresPerMm,
   };
 }
 
@@ -300,15 +345,15 @@ export function densityHeights(grid, { sideKm, widthMm, densityScale, tallMm }, 
  * ten the print reaches, and its peak. The tens are of people per unitKm2,
  * so a key in square miles has round numbers too.
  */
-export function densityKey({ densityScale, tallMm }, high, unitKm2 = 1) {
+export function densityKey(set, high, unitKm2 = 1) {
   const steps = [];
   for (let d = 10 / unitKm2; d < high * 0.8; d *= 10) steps.push(d);
-  return [...steps, high].map((d) => [d, tallMm * densityShare(d, high, densityScale)]);
+  return [...steps, high].map((d) => [d, densityMm(d, set, high)]);
 }
 
-/** What a population print's label says of its scale (core.labelLines): its peak, and how high that really stands, which under DENSITY_PEAK_MIN is less than tallMm. */
-export function densityLabel({ densityScale, tallMm }, high) {
-  return { peakDensity: high, peakMm: tallMm * densityShare(high, high, densityScale) };
+/** What a population print's label says of its scale (core.labelLines): its peak, and how high that really stands, which under DENSITY_PEAK_MIN is less than tallMm. A fixed scale's label gives the scale instead. */
+export function densityLabel(set, high) {
+  return { peakDensity: high, peakMm: densityMm(high, set, high) };
 }
 
 /** People per km2 to about three figures: 0.12, 4.5, 38, 1,230, 48,900. */

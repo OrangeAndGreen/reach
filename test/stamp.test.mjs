@@ -172,7 +172,7 @@ test('a stamp is still one closed solid, label and all, after the mirror', () =>
 });
 
 test('a print KML keeps Invert, and a file from before it is a print', () => {
-  const set = { sideKm: 8, widthMm: 120, cells: 201, pitchMm: 0.6, exaggeration: 2, surface: 'terrain', densityScale: 'root', tallMm: 20, baseMm: 3, seaFloorM: 0, depthStretch: 2, shoreMm: 0, shoreRidge: false, label: true, labelText: '', balance: false, invert: true, infillPercent: 15, cornerMm: 0, shape: 'square', aspect: 2, bearing: 0, buildings: false, buildingDefaultM: 7, roadMm: core.NO_ROADS, roadWidthMm: core.ROAD_WIDTHS, waterMm: core.NO_WATER, cols: 1, rows: 1, tracks: [], waters: [], bins: [], binClearMm: 0.4, marks: [] };
+  const set = { sideKm: 8, widthMm: 120, cells: 201, pitchMm: 0.6, exaggeration: 2, surface: 'terrain', densityScale: 'root', tallMm: 20, fixedDensity: 0, baseMm: 3, seaFloorM: 0, depthStretch: 2, shoreMm: 0, shoreRidge: false, label: true, labelText: '', balance: false, invert: true, infillPercent: 15, cornerMm: 0, shape: 'square', aspect: 2, bearing: 0, buildings: false, buildingDefaultM: 7, roadMm: core.NO_ROADS, roadWidthMm: core.ROAD_WIDTHS, waterMm: core.NO_WATER, cols: 1, rows: 1, tracks: [], waters: [], bins: [], binClearMm: 0.4, marks: [] };
   const text = core.printKml({ centre: { name: 'Park City', lat: 40.6514, lon: -111.508 }, set });
   assert.match(text, /<Data name="stampInvert">.*<value>1<\/value>/);
   assert.deepEqual(core.parsePrintKml(text).set, set);

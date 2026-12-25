@@ -40,7 +40,13 @@ when the sun reaches it. Four tools on one map:
   (ten times the people, one step up, so towns and farmland show too), and
   Tallest point is how far the most crowded spot stands over empty land. The
   table under the preview is the key: how many mm 100, 1,000 or 10,000 people
-  per km² come to. Water lies 0.8 mm under empty land. Roads, lakes and rivers,
+  per km² come to. **Scale** says what that height is worth: Fitted to this
+  print, or Fixed, to compare prints, where so many people per km² (5,000 at
+  first) stand 10 mm over empty land on every print, in place of Tallest point.
+  Two cities printed at the same number and the same Density to height then
+  compare by height; a note gives the tallest point in mm and says when it is
+  nearly flat (under 2 mm) or very tall (over 60 mm), but nothing is cut off.
+  Water lies 0.8 mm under empty land. Roads, lakes and rivers,
   tracks, bins, marks, the shoreline, pieces and Invert all work on it;
   buildings, the sea floor and the height stretch belong to the terrain.
 - **Bins**, on the Print tab's third settings tab: holes cut straight down
@@ -198,7 +204,14 @@ ES modules, which is why it needs the little server rather than file://.
   crowded shore keeps its height. The tallest point sets the scale, but never
   for less than 100 people per km², so a desert stays nearly flat on Root and low on Log
   (3 people per km² stand 3.5 or 6 mm of 20); the label underneath gives the height the peak really has. Two separate
-  prints each have their own scale; the pieces of one set share it. WorldPop
+  prints each have their own scale unless it is fixed; the pieces of one set share it. A fixed scale
+  averages people over 500 m of ground either side of each point, not 1.2 mm of model, or the same
+  place would read higher on a smaller print (Miami's peak is 98,000 per km² on a 5 km print and
+  41,000 on a 20 km one, but 20,000 on both at 500 m). Past 50 km across 120 mm that is too fine to
+  print, so it averages over 1.2 mm again and the hint says to compare at the same map scale. It also
+  reads the tiles at one zoom whatever the detail, and keeps empty land 0.8 mm over the base even
+  without water. At 5,000 on Root, Manhattan stands 38 mm, Boston 22, Miami 20, Park City 8 and Stowe,
+  Vermont 3; on Log, 13, 12, 12, 10 and 7. WorldPop
   estimates where people sleep within each census area from land cover, lights and roads, so
   an office district reads low and single blocks are rough.
 - **Sea floor.** The tiles only carry it up to zoom 10 (75 to 150 m a pixel,
