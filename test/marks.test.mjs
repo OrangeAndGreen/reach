@@ -244,7 +244,7 @@ test('marks with a numbered key are counted in card order, and the key reads "1 
   assert.deepEqual(core.labelLines(centre, { ...set, label: false, labelText: '' }).lines, ['1 SUMMIT']);
 });
 
-const set = { sideKm: 20, widthMm: 120, cells: 201, pitchMm: 0.6, exaggeration: 1.5, surface: 'terrain', densityScale: 'root', tallMm: 20, baseMm: 3, seaFloorM: 0, depthStretch: 1.5, shoreMm: 0, shoreRidge: false, label: false, labelText: '', balance: false, invert: false, infillPercent: 15, cornerMm: 5, shape: 'square', aspect: 2, bearing: 0, buildings: false, buildingDefaultM: 7, roadMm: core.NO_ROADS, roadWidthMm: core.ROAD_WIDTHS, waterMm: core.NO_WATER, cols: 1, rows: 1, tracks: [], waters: [], bins: [], binClearMm: 0.4 };
+const set = { sideKm: 20, widthMm: 120, cells: 201, pitchMm: 0.6, exaggeration: 1.5, surface: 'terrain', densityScale: 'root', tallMm: 20, fixedDensity: 0, baseMm: 3, seaFloorM: 0, depthStretch: 1.5, shoreMm: 0, shoreRidge: false, label: false, labelText: '', balance: false, invert: false, infillPercent: 15, cornerMm: 5, shape: 'square', aspect: 2, bearing: 0, buildings: false, buildingDefaultM: 7, roadMm: core.NO_ROADS, roadWidthMm: core.ROAD_WIDTHS, waterMm: core.NO_WATER, cols: 1, rows: 1, tracks: [], waters: [], bins: [], binClearMm: 0.4 };
 const centre = { name: 'Mount Washington, New Hampshire', lat: 44.2706, lon: -71.3033 };
 
 test('a print KML keeps each mark as a point of its own, and reads them back', () => {

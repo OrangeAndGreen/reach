@@ -232,6 +232,8 @@ function setUnits(units) {
     const c = core.PRINT_CANDIDATES[o.value];
     if (c) o.textContent = candidateLabel(c, units);
   }
+  for (const o of $('print-fixed').options) o.textContent = fixedLabel(Number(o.value));
+  showFixedHint();
   renderHeight();
   renderDrive();
   renderPrintTable();
@@ -847,6 +849,8 @@ $('drive-kml').addEventListener('click', () => {
 
 /** Whether the print's heights are its people rather than its terrain. */
 const onPeople = () => $('print-surface').value === 'population';
+/** Whether its people stand at a fixed scale, the same on every print, rather than fitted to this one. */
+const fixedScale = () => $('print-scale-mode').value === 'fixed';
 
 function printSettings() {
   const widthMm = Number($('print-width').value), pitchMm = Number($('print-pitch').value);
@@ -860,6 +864,7 @@ function printSettings() {
     surface: $('print-surface').value,
     densityScale: $('print-density-scale').value,
     tallMm: Number($('print-tall').value),
+    fixedDensity: fixedScale() ? Number($('print-fixed').value) : 0,
     exaggeration: stretch(),
     baseMm: Number($('print-base').value),
     // people have no sea floor under them, nor buildings with a height in their scale
@@ -1444,6 +1449,7 @@ async function buildModel() {
   const set = printSettings();
   const centre = state.print;
   $('print-run').disabled = true;
+  showFixedHint(false);
   try {
     // A print in pieces is a print of each piece's ground, all read through the set's one frame.
     const plan = core.piecePlan(centre, set);
@@ -1453,8 +1459,8 @@ async function buildModel() {
     const pieceSet = { ...set, sideKm: plan.pieceKm, ...(people && { exaggeration: 1, depthStretch: 1 }) };
     const n = set.cells;
     // One zoom for every piece, so the side two pieces share is read alike.
-    const z = Math.min(core.printZoom(centre, pieceSet.sideKm, n, undefined, plan.pieces.map((p) => p.frame)), people ? density.DENSITY_ZOOM_MAX : Infinity);
     const frames = plan.pieces.map((p) => p.frame);
+    const z = people ? density.densityZoom(centre, pieceSet, frames) : core.printZoom(centre, pieceSet.sideKm, n, undefined, frames);
     const pixel = core.printPixelMetres(centre, z, frames);
     // Past zoom 10 the tiles have no sea floor, so it comes from zoom 10, under the detailed land.
     const seaZoom = set.seaFloorM > 0 ? Math.min(z, core.SEA_FLOOR_ZOOM) : null;
@@ -1755,6 +1761,7 @@ async function buildModel() {
     };
     showPieceChoice();
     showModel();
+    showFixedHint(true);
     renderBins();
     renderMarks();
     const sea = seaZoom != null && seaZoom < z ? `, the sea floor at ${Math.round(state.model.seaPixel)} m,` : '';
@@ -2064,11 +2071,39 @@ function showSeaControls() {
 }
 for (const [value, label] of Object.entries(core.SURFACES)) $('print-surface').append(new Option(label, value));
 for (const [value, label] of Object.entries(core.DENSITY_SCALES)) $('print-density-scale').append(new Option(label, value));
+const fixedLabel = (d) => `${densityIn(d)} people per ${densityUnit()}`;
+for (const d of core.DENSITY_FIXED) $('print-fixed').append(new Option(fixedLabel(d), d));
+$('print-fixed').value = String(core.DENSITY_FIXED_FIRST);
+/** What the fixed scale means and, once the model is built, how high its tallest point stands. */
+function showFixedHint(built = !$('print-run').disabled && failedRun !== modelRun) {
+  const el = $('print-fixed-hint');
+  el.hidden = !onPeople() || !fixedScale();
+  if (el.hidden) return;
+  const set = printSettings();
+  const times = set.densityScale === 'log' ? 10 : 4, less = times === 10 ? 'a tenth' : 'a quarter';
+  const ground = (m) => core.formatSide(+(m / 1000).toFixed(3), state.units), usual = ground(density.DENSITY_FIXED_SOFT_M);
+  const mm = (d) => `${+density.densityMm(d, set, 0).toFixed(1)} mm`;
+  const softM = density.softenMetres({ ...set, sideKm: set.sideKm / set.cols }), wide = softM > density.DENSITY_FIXED_SOFT_M;
+  let text = `${fixedLabel(set.fixedDensity)} stand ${core.DENSITY_FIXED_MM} mm over empty land on every print. It isn't so many people to each mm: ${times} times as many stand ${mm(set.fixedDensity * times)} and ${less} as many ${mm(set.fixedDensity / times)}. `
+    + `Two prints with this number and the same Density to height compare by height over empty land${wide ? '. ' : `, whatever their size, detail or base, as long as neither covers more ground for its width than ${ground(density.DENSITY_FIXED_M_PER_MM * 120)} across 120 mm. `}`;
+  text += wide
+    ? `This one covers so much ground for its width that its people are averaged over ${ground(softM)} around each point, not the usual ${usual}, so its peaks read lower: compare it with prints at the same map scale. `
+    : `People are averaged over ${usual} around each point, so a small print is smoother than a fitted one. `;
+  const people = built && state.model?.set.fixedDensity ? state.model.people : null;
+  if (people) {
+    const peakMm = density.densityMm(people.high, state.model.set, people.high);
+    text += `The tallest point here stands ${peakMm.toFixed(1)} mm over empty land. ${density.fixedHeightAdvice(state.model.set, people.high)}`;
+  }
+  el.textContent = text.trim();
+}
 /** Shows the settings of the surface chosen: the terrain's stretch, sea floor and buildings, or the people's scale and height. */
 function showSurfaceControls() {
   const people = onPeople();
   for (const id of ['print-exag-field', 'print-sea-field']) $(id).hidden = people;
-  for (const id of ['print-density-scale-field', 'print-tall-field', 'print-surface-hint']) $(id).hidden = !people;
+  for (const id of ['print-density-scale-field', 'print-scale-mode-field', 'print-surface-hint']) $(id).hidden = !people;
+  $('print-tall-field').hidden = !people || fixedScale();
+  $('print-fixed-field').hidden = !people || !fixedScale();
+  showFixedHint(false);
   $('print-surface-hint').textContent = `The height is how many people live on each km², from WorldPop's ${density.DENSITY_YEAR} grid, not the ground's own height. `
     + ($('print-density-scale').value === 'log'
       ? 'On the log scale ten times the people is one step up, so villages and farmland show beside the cities. '
@@ -2080,6 +2115,8 @@ function showSurfaceControls() {
 $('print-surface').addEventListener('change', () => { showSurfaceControls(); buildModel(); });
 $('print-density-scale').addEventListener('change', () => { showSurfaceControls(); buildModel(); });
 $('print-tall').addEventListener('change', buildModel);
+$('print-scale-mode').addEventListener('change', () => { showSurfaceControls(); buildModel(); });
+$('print-fixed').addEventListener('change', buildModel);
 $('print-sea').addEventListener('change', () => { showSeaControls(); buildModel(); });
 $('print-depth').addEventListener('input', showSeaControls);
 $('print-depth').addEventListener('change', buildModel);
@@ -2824,14 +2861,15 @@ function renderPrintTable() {
 function peopleText({ people }) {
   return `${densityIn(people.low)} to ${densityIn(people.high)} people per ${densityUnit()}, WorldPop ${density.DENSITY_YEAR}`;
 }
-const densityUnit = () => (state.units === 'imperial' ? 'sq mi' : 'km²');
-const densityUnitKm2 = () => (state.units === 'imperial' ? 2.589988 : 1);
-const densityIn = (d) => density.formatDensity(d * densityUnitKm2());
+// declared as functions, as the fixed scale's menu is filled before this line runs
+function densityUnit() { return state.units === 'imperial' ? 'sq mi' : 'km²'; }
+function densityUnitKm2() { return state.units === 'imperial' ? 2.589988 : 1; }
+function densityIn(d) { return density.formatDensity(d * densityUnitKm2()); }
 
 /** What each height over empty land is worth, so a print can be read like a map with a key. */
 function densityKeyText({ set, people }) {
   if (!people.high) return 'Flat: nobody lives here in the data';
-  return `Over empty land, ${density.densityKey(set, people.high, densityUnitKm2()).map(([d, mm]) => `${densityIn(d)} per ${densityUnit()} is ${mm.toFixed(1)} mm`).join(', ')}`;
+  return `${set.fixedDensity ? 'Fixed scale. ' : ''}Over empty land, ${density.densityKey(set, people.high, densityUnitKm2()).map(([d, mm]) => `${densityIn(d)} per ${densityUnit()} is ${mm.toFixed(1)} mm`).join(', ')}`;
 }
 
 /** The stretch this ground suggests, with a button to use it, or nothing when it is already in use. */
@@ -3120,6 +3158,8 @@ $('print-file').addEventListener('change', async () => {
   $('print-surface').value = set.surface;
   $('print-density-scale').value = set.densityScale;
   choose('print-tall', set.tallMm, `${set.tallMm} mm`);
+  $('print-scale-mode').value = set.fixedDensity ? 'fixed' : 'auto';
+  if (set.fixedDensity) choose('print-fixed', set.fixedDensity, fixedLabel(set.fixedDensity));
   showSurfaceControls();
   setStretch(set.exaggeration);
   ({ own: stretchOwn, was: stretchWas } = core.stretchFromFile(set.exaggeration, set.sideKm));

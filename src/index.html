@@ -178,18 +178,30 @@
             <label for="print-density-scale">Density to height</label>
             <select id="print-density-scale"></select>
           </div>
-          <div id="print-tall-field" class="field" hidden>
-            <label for="print-tall">Tallest point</label>
-            <select id="print-tall">
-              <option value="5">5 mm</option>
-              <option value="10">10 mm</option>
-              <option value="20" selected>20 mm</option>
-              <option value="30">30 mm</option>
-              <option value="40">40 mm</option>
+          <div id="print-scale-mode-field" class="field" hidden>
+            <label for="print-scale-mode">Scale</label>
+            <select id="print-scale-mode">
+              <option value="auto" selected>Fitted to this print</option>
+              <option value="fixed">Fixed, to compare prints</option>
             </select>
           </div>
         </div>
+        <div id="print-fixed-field" class="field" hidden>
+          <label for="print-fixed">10 mm of height is</label>
+          <select id="print-fixed"></select>
+        </div>
+        <div id="print-tall-field" class="field" hidden>
+          <label for="print-tall">Tallest point</label>
+          <select id="print-tall">
+            <option value="5">5 mm</option>
+            <option value="10">10 mm</option>
+            <option value="20" selected>20 mm</option>
+            <option value="30">30 mm</option>
+            <option value="40">40 mm</option>
+          </select>
+        </div>
         <p id="print-surface-hint" class="hint" hidden></p>
+        <p id="print-fixed-hint" class="hint" hidden></p>
         <div class="row">
           <div class="field">
             <label for="print-side">Size across</label>

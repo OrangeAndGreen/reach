@@ -1146,6 +1146,15 @@ export const SURFACES = { terrain: 'Terrain', population: 'Population density' }
 export const DENSITY_SCALES = { root: 'Root: cities stand out', log: 'Log: towns show too' };
 /** How far a population print's tallest point stands over empty land at first (mm). */
 export const DENSITY_TALL_MM = 20;
+/** A population print's fixed scale is so many people per km2 at this height over empty land (mm). */
+export const DENSITY_FIXED_MM = 10;
+/**
+ * The people per km2 offered for it, and the first one: at 5,000 on the root
+ * scale the most crowded point stands 38 mm in Manhattan (72,000), 22 in
+ * Boston, 20 in Miami (20,000), 8 in Park City and 3 in Stowe, Vermont (430).
+ */
+export const DENSITY_FIXED = [1000, 2000, 5000, 10000, 20000];
+export const DENSITY_FIXED_FIRST = 5000;
 
 /** The most grid points a side a print takes, whatever its width and detail. */
 export const MAX_CELLS = 1000;
@@ -1342,9 +1351,10 @@ export function printKml({ centre, set, model = null, stlFile = '', made = new D
     ['surface', `Surface (${Object.keys(SURFACES).join(' or ')})`, set.surface ?? 'terrain'],
     ...(people ? [
       ['densityScale', `Density to height (${Object.keys(DENSITY_SCALES).join(' or ')})`, set.densityScale],
-      ['densityTallMm', 'Tallest point over empty land (mm)', set.tallMm],
+      ['densityTallMm', `Tallest point over empty land (mm${set.fixedDensity ? ', not used on a fixed scale' : ''})`, set.tallMm],
+      ['densityFixed', `Fixed scale: people per km² at ${DENSITY_FIXED_MM} mm over empty land (0 fits the tallest point instead)`, set.fixedDensity ?? 0],
     ] : []),
-    ['baseMm', 'Base under the lowest point (mm)', set.baseMm],
+    ['baseMm', people && set.fixedDensity ? 'Base under the level water lies at, just below empty land (mm)' : 'Base under the lowest point (mm)', set.baseMm],
     ['seaFloorM', 'Sea floor down to (m, 0 cuts it at sea level)', set.seaFloorM ?? 0],
     ['depthStretch', `Depth stretch (x${notUsed})`, set.depthStretch ?? set.exaggeration],
     ['shoreMm', 'Shoreline line size (mm, 0 for none)', set.shoreMm ?? 0],
@@ -1567,6 +1577,8 @@ export function parsePrintKml(text) {
       surface: values.surface == null ? 'terrain' : oneOf(SURFACES, 'surface', values.surface),
       densityScale: values.densityScale == null ? 'root' : oneOf(DENSITY_SCALES, 'densityScale', values.densityScale),
       tallMm: values.densityTallMm == null ? DENSITY_TALL_MM : num('densityTallMm', 1, 200),
+      // 0, or a file from before the fixed scale, fits the print
+      fixedDensity: Number(values.densityFixed ?? 0) === 0 ? 0 : num('densityFixed', 100, 1e6),
       baseMm: num('baseMm', 0, 100),
       // files from before the sea floor cut it at sea level
       seaFloorM: values.seaFloorM == null ? 0 : num('seaFloorM', 0, 11100),
@@ -1796,7 +1808,7 @@ export function unprintable(text = '') {
  * then the marks' key (set.keyLines, "1 NAME" each, from keyLines), then
  * with set.label the centre, the ground covered, and the height stretch,
  * with the depth stretch when the sea floor has its own (or, on a population
- * print, how high its peak stands and what it is worth: density.densityLabel). wrap is the line
+ * print, how high its peak stands and what it is worth: density.densityLabel, or the fixed scale). wrap is the line
  * the coordinates are on, or null without them.
  */
 export function labelLines(centre, set, piece = null) {
@@ -1818,7 +1830,10 @@ function infoLines(centre, set) {
       : `${set.sideKm} KM ${shape.toUpperCase()}`;
   const lines = [`${deg(centre.lat, 'N', 'S')} ${deg(centre.lon, 'E', 'W')}`, ground,
     set.surface !== 'population' ? `VERTICAL ×${set.exaggeration}`
+      : set.fixedDensity ? `${DENSITY_FIXED_MM} MM: ${set.fixedDensity.toLocaleString('en-US')} PEOPLE/KM2`
       : `${+(set.peakMm ?? set.tallMm).toFixed(1)} MM: ${Number((set.peakDensity || 0).toPrecision(2)).toLocaleString('en-US')} PEOPLE/KM2`];
+  // a line of its own, as beside the number it is too long for an 80 mm model
+  if (set.surface === 'population' && set.fixedDensity) lines.push(`${set.densityScale.toUpperCase()} SCALE`);
   if (set.seaFloorM > 0 && set.depthStretch !== set.exaggeration) lines.push(`DEPTH ×${set.depthStretch}`);
   if (set.bearing) lines.push(`TOP FACES ${((set.bearing % 360) + 360) % 360}°`);
   return lines;
