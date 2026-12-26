@@ -168,6 +168,12 @@ test('a bridge cut by a seam between pieces meets itself there', () => {
   }
 });
 
+test('a set whose lowest square starts under 0 has its bridges there too', () => {
+  const plan = core.planBridges(osmOf(across('primary', 14, 26).map((w) => ({ ...w, geometry: w.geometry.map(({ lon, lat }) => ({ lon, lat: lat - 40 })) }))),
+    [{ x0: 0, y0: -40, mm: valley(3) }, { x0: 0, y0: 0, mm: valley(3) }], n, { ...opts, toMm });
+  near(top(core.roadTriangles(core.plannedRoads(plan, [0, -40], widthMm), valley(3), n, opts), 20), 5.4);
+});
+
 test('a bridge across a star is one deck over all its kites', () => {
   const { pieces } = core.shapeOutline('star', widthMm);
   const zMm = flat().map((z, k) => { const x = (k % n) * 0.5; return x <= 12 ? 5 : x >= 28 ? 9 : 1; });
