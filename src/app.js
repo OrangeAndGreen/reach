@@ -1629,7 +1629,8 @@ async function buildModel() {
       const numbered = core.markNumbers(set.marks).some((v) => v != null);
       ceilMm = core.stampCeilMm({ highMm, baseMm: builtSet.baseMm, raiseMm: core.stampRaiseMm(set, { hasRoads: Boolean(roadReply), hasBorders: Boolean(borders), hasWater: Boolean(waterReply), buildingMm, numbered }) });
     }
-    const pieces = read.map(({ piece, heights, placed, buildings }) => {
+    // Each piece's ground with its water in it, all of them before any road, as a bridge is levelled over the whole set.
+    const grounds = read.map(({ piece, heights, placed, buildings }) => {
       const scaled = core.printHeights(heights, { ...builtSet, lowM }, cut?.used);
       // the preview's blue: water lies at the base, under even empty land
       if (span?.water) scaled.seaMm = builtSet.baseMm + density.DENSITY_LAND_MM / 2;
@@ -1666,9 +1667,19 @@ async function buildModel() {
         for (const w of own) ownKm2[w.water] = km2(w.points);
         water = { mask, areas, sunk, lakesKm2: level.lakes ? km2(lakes) : 0, wideKm2: level.wide ? km2(wide) : 0, riverKm: rivers.km, ownKm2, readAt: waterReply?.readAt };
       }
+      return { piece, heights, placed, buildings, scaled, bins, binClear, shore, water };
+    });
+    const bridgePlan = roadReply && set.landBridges && !set.invert ? core.planBridges(roadReply.osm,
+      grounds.map(({ piece, scaled, water }) => ({ x0: piece.x0, y0: piece.y0, mm: scaled.mm, water: water?.sunk })), n, {
+        widthMm: set.widthMm, mmPerMetre: grounds[0].scaled.mmPerMetre, levels: set.roadMm, widths: set.roadWidthMm,
+        toMm: ({ lon, lat }) => { const { frame, x0, y0 } = plan.pieces[0], [x, y] = frame.toMm(lon, lat); return [x + x0, y + y0]; },
+      }) : null;
+    const pieces = grounds.map(({ piece, heights, placed, buildings, scaled, bins, binClear, shore, water }) => {
+      const at = [piece.x0, piece.y0];
       let ways = null, roadMask = null;
       if (roadReply) {
-        ways = core.roadLines(roadReply.osm, piece.frame.bounds, set.widthMm, { frame: piece.frame, pieces: outline?.pieces, widths: set.roadWidthMm, bridges: set.landBridges })
+        ways = (bridgePlan ? core.plannedRoads(bridgePlan, at, set.widthMm, { pieces: outline?.pieces, widths: set.roadWidthMm })
+          : core.roadLines(roadReply.osm, piece.frame.bounds, set.widthMm, { frame: piece.frame, pieces: outline?.pieces, widths: set.roadWidthMm }))
           .filter(({ cls }) => set.roadMm[cls]);
         if (binClear.length) ways = core.linesClearOf(ways, binClear, 1);
         const sunk = core.carveRoads(scaled.mm, ways, n, { ...pieceSet, ...scaled, levels: set.roadMm, widths: set.roadWidthMm, skip: water?.areas, heights });
@@ -1764,7 +1775,7 @@ async function buildModel() {
       // written last, after the roads and borders, so the preview finds them at the end
       let tracks = null;
       if (trackWays) {
-        const trackTris = set.invert ? [] : core.roadTriangles(trackWays, scaled.mm, n, { ...pieceSet, ...scaled, water: water?.sunk });
+        const trackTris = set.invert ? [] : core.roadTriangles(trackWays, scaled.mm, n, { ...pieceSet, ...scaled, water: water?.sunk, bridges: bridgePlan && { plan: bridgePlan, at } });
         for (const p of trackTris) extra.push(p);
         const km = set.tracks.map(() => 0);
         for (const { track, line } of trackWays) km[track] += core.lineLength(line) / scaled.mmPerMetre / 1000;
@@ -2235,7 +2246,7 @@ function showRoadControls() {
     : [`Each level is in mm: positive raises, negative sinks, 0 leaves the class out. ${widths} (each width ${core.ROAD_WIDTH_MIN_MM} to ${core.ROAD_WIDTH_MAX_MM} mm, wider on a print small enough for the real road to be), each class at its own level over or under the ground along it, smoothed so it reads as graded.`,
       secondaryWanted && !secondaryFits && `Secondary roads need a print of ${core.SECONDARY_ROADS_MAX_KM} km or less across, so this one has the main roads alone.`,
       raised && 'A raised road is its own solid standing on the ground.',
-      raised && $('print-land-bridges').value === 'on' && `A bridge in OpenStreetMap is a level deck, over any road it crosses, and open underneath where it clears the ground by ${core.BRIDGE_CLEAR_MM} mm.`,
+      raised && $('print-land-bridges').value === 'on' && `A bridge in OpenStreetMap is a level deck, over any raised road it crosses, with ramps on the roads that meet it, and open underneath where it clears the ground and any road below by ${core.BRIDGE_CLEAR_MM} mm. A track of your own along it rides on the deck.`,
       sunk && 'A sunk road is a groove cut into the ground, which leaves the water it crosses alone.',
       'Tunnels and ramps are left out.'].filter(Boolean).join(' ');
 }
