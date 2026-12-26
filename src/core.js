@@ -4607,6 +4607,189 @@ function nearSide(line, frame) {
   return parts.filter((part) => part.length > 1);
 }
 
+// ---------- borders ----------
+
+/**
+ * The kinds of border printed, each with its width and its level by default
+ * (mm on the model, up). A border has no width of its own on the ground.
+ * file is where its lines are, made by scripts/borders.mjs.
+ */
+export const BORDER_KINDS = {
+  country: { name: 'Country borders', widthMm: 1.2, liftMm: 0.8, file: 'borders-countries.json' },
+  state: { name: 'State and province lines', widthMm: 0.8, liftMm: 0.4, file: 'borders-states.json' },
+};
+/** The Borders menu's choices, and the kinds each prints. */
+export const BORDER_CHOICES = { none: [], countries: ['country'], states: ['country', 'state'] };
+export const BORDER_LEVELS = Object.fromEntries(Object.entries(BORDER_KINDS).map(([kind, b]) => [kind, b.liftMm]));
+export const BORDER_WIDTHS = Object.fromEntries(Object.entries(BORDER_KINDS).map(([kind, b]) => [kind, b.widthMm]));
+export const NO_BORDERS = { country: 0, state: 0 };
+/** The narrowest a border can be typed (mm on the model): one line of a 0.4 mm nozzle, as anything thinner doesn't print. */
+export const BORDER_WIDTH_MIN_MM = 0.4;
+/** Borders are for prints over this many km across, the ones laid out on laea. */
+export const BORDERS_MIN_KM = FLAT_MAX_KM;
+/** Where the lines come from, for a print's table and KML. */
+export const BORDER_SOURCE = 'Natural Earth 1:10m (public domain)';
+/** Bends smaller than this share of a border's width are smoothed away, as they would only smudge its edges. */
+const BORDER_SMOOTH = 0.2;
+/** The longest a border may follow a drawn shoreline (mm on the model) before that stretch is left to the shoreline. */
+export const BORDER_COAST_MM = 4;
+/** The longest step along a border in degrees, as a parallel (the 49th) is a curve on the model. */
+const BORDER_STEP_DEG = 1;
+
+/** A border width typed in, as parseRoadWidthMm reads one but never under BORDER_WIDTH_MIN_MM. */
+export function parseBorderWidthMm(text) {
+  const mm = parseRoadWidthMm(text);
+  return mm == null ? null : Math.max(BORDER_WIDTH_MIN_MM, mm);
+}
+
+/** Each kind of border's width on the model (mm): its own in widths where that is a number, held as a typed one is, or its default. */
+export function borderWidths(widths = {}) {
+  return Object.fromEntries(Object.keys(BORDER_KINDS).map((kind) => {
+    const mm = widths?.[kind];
+    return [kind, typeof mm === 'number' && Number.isFinite(mm) ? Math.max(BORDER_WIDTH_MIN_MM, clampRoadWidth(mm)) : BORDER_WIDTHS[kind]];
+  }));
+}
+
+/**
+ * A line of [x, y] points with those it can spare left out: none of the line
+ * moves more than tolerance (Douglas and Peucker's way). Its ends stay, and a
+ * loop keeps the point farthest from its start.
+ */
+export function simplifyLine(line, tolerance) {
+  const keep = new Uint8Array(line.length), stack = [[0, line.length - 1]];
+  keep[0] = keep[line.length - 1] = 1;
+  while (stack.length) {
+    const [a, b] = stack.pop();
+    const [ax, ay] = line[a], dx = line[b][0] - ax, dy = line[b][1] - ay, long2 = dx * dx + dy * dy;
+    let far = tolerance, at = -1;
+    for (let k = a + 1; k < b; k++) {
+      const px = line[k][0] - ax, py = line[k][1] - ay;
+      const t = long2 ? Math.max(0, Math.min(1, (px * dx + py * dy) / long2)) : 0;
+      const d = Math.hypot(px - t * dx, py - t * dy);
+      if (d > far) { far = d; at = k; }
+    }
+    if (at < 0) continue;
+    keep[at] = 1;
+    stack.push([a, at], [at, b]);
+  }
+  return line.filter((_, k) => keep[k]);
+}
+
+/**
+ * The lines in one of scripts/borders.mjs's files, as { zoom, line }: line
+ * [lon, lat] points, running on past 180 degrees over the antimeridian, and
+ * zoom the web map zoom Natural Earth first draws it at. The file has each
+ * point as its step on from the last, in whole parts of a degree.
+ */
+export function readBorders({ perDegree, lines }) {
+  return lines.map(([zoom, ...steps]) => {
+    const line = [];
+    let x = 0, y = 0;
+    for (let k = 0; k < steps.length; k += 2) line.push([(x += steps[k]) / perDegree, (y += steps[k + 1]) / perDegree]);
+    return { zoom, line };
+  });
+}
+
+/**
+ * The Natural Earth zoom a print's state lines go down to: the web map zoom at
+ * the print's scale (a pixel is 0.26 mm of screen), and one more, since a
+ * print is looked at closely. The contiguous US on 120 mm is 4.9, which has
+ * the states of the US, Canada, Russia, China and India but not Mexico's.
+ */
+export function borderZoom(mmPerMetre) {
+  return Math.log2((2 * Math.PI * EARTH_KM * 1000) / 256 * (mmPerMetre / 0.26)) + 1;
+}
+
+/**
+ * The parts of a line of [x, y] mm that don't follow points marked in mask (an
+ * n x n grid, row 0 north): each run nearest marked points for more than runMm
+ * is cut out, so with a runMm a line that only crosses or meets them stays whole.
+ */
+export function cutAlong(line, mask, n, widthMm, runMm = 0) {
+  const step = widthMm / (n - 1), pts = roadPoints(line, step / 2), along = alongLine(pts);
+  const on = pts.map(([x, y]) => mask[nearestPoint(x, y, n, step)] === 1);
+  const drop = new Uint8Array(pts.length);
+  for (let a = 0; a < pts.length; a++) {
+    if (!on[a]) continue;
+    let b = a;
+    while (b + 1 < pts.length && on[b + 1]) b++;
+    if (along[b] - along[a] >= runMm) drop.fill(1, a, b + 1);
+    a = b;
+  }
+  if (!drop.includes(1)) return [line];
+  const parts = [[]];
+  pts.forEach((p, k) => { if (drop[k]) parts.push([]); else parts.at(-1).push(p); });
+  return parts.filter((part) => part.length > 1).map((part) => simplifyLine(part, 1e-9));
+}
+
+/** A mask with the points beside its marked ones marked too, corners included. */
+function widened(mask, n) {
+  const out = mask.slice();
+  for (let k = 0; k < n * n; k++) {
+    if (!mask[k]) continue;
+    const i = k % n, j = (k - i) / n;
+    for (let q = Math.max(0, j - 1); q <= Math.min(n - 1, j + 1); q++) for (let p = Math.max(0, i - 1); p <= Math.min(n - 1, i + 1); p++) out[q * n + p] = 1;
+  }
+  return out;
+}
+
+/** A line of [lon, lat] points with more along its long sides, each straight in degrees, so a parallel follows its curve on the model. */
+function alongDegrees(line) {
+  const out = [line[0]];
+  for (let k = 1; k < line.length; k++) {
+    const [a, b] = [line[k - 1], line[k]];
+    const parts = Math.max(1, Math.ceil(Math.max(Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1])) / BORDER_STEP_DEG));
+    for (let s = 1; s <= parts; s++) out.push([a[0] + ((b[0] - a[0]) * s) / parts, a[1] + ((b[1] - a[1]) * s) / parts]);
+  }
+  return out;
+}
+
+/**
+ * The borders on a print, in model millimetres and cut to it as roadLines cuts
+ * roads, as { cls: 'border', kind, line, levelMm, widthMm }, to go to
+ * roadTriangles and carveRoads as tracks do. borders is { kind: readBorders'
+ * lines }, and a kind at level 0 is left out. mmPerMetre is the model's scale:
+ * a kind's lines past borderZoom for it are left out, as they would lie too
+ * close together. Lines that meet are joined and smoothed to the width they
+ * print at; a run shorter than that width, or a loop too small to have a
+ * middle, is dropped.
+ *
+ * The lines are over land and lakes, never the sea, and the coast is no
+ * border, so nothing here asks the terrain where the sea is: land below sea
+ * level (the Jordan valley) reads the same as sea. shore (shorePoints', when
+ * the print draws a shoreline) takes out a stretch that follows it for
+ * BORDER_COAST_MM, so the line isn't there twice, and water (points of your own
+ * water) takes out what crosses it.
+ */
+export function borderLines(borders, { frame, widthMm, mmPerMetre, levels = BORDER_LEVELS, widths = BORDER_WIDTHS, pieces = null, n = 0, shore = null, water = null }) {
+  const clips = pieces || [[[0, 0], [widthMm, 0], [widthMm, widthMm], [0, widthMm]]];
+  const zoom = borderZoom(mmPerMetre), coast = shore && widened(shore, n), out = [];
+  for (const kind of Object.keys(BORDER_KINDS)) {
+    const levelMm = levels[kind], wide = widths[kind] ?? BORDER_WIDTHS[kind];
+    if (!levelMm || !borders[kind]) continue;
+    const near = borders[kind].filter((b) => kind === 'country' || b.zoom <= zoom).flatMap(({ line }) => nearSide(line, frame));
+    for (const joined of joinLines(near)) {
+      let lines = [simplifyLine(alongDegrees(joined).map(([lon, lat]) => frame.toMm(lon, lat)), wide * BORDER_SMOOTH)];
+      if (tinyLoop(lines[0], wide)) continue;
+      // off the print there is no coast or water to cut along
+      if (coast || water) lines = lines.flatMap((line) => clipLine(line, [[0, 0], [widthMm, 0], [widthMm, widthMm], [0, widthMm]]));
+      if (water) lines = lines.flatMap((line) => cutAlong(line, water, n, widthMm));
+      if (coast) lines = lines.flatMap((line) => cutAlong(line, coast, n, widthMm, BORDER_COAST_MM));
+      for (const line of lines) {
+        for (const clip of clips) for (const run of clipLine(line, clip)) if (lineLength(run) >= wide) out.push({ cls: 'border', kind, line: run, levelMm, widthMm: wide });
+      }
+    }
+  }
+  return out;
+}
+
+/** Whether a line is a loop that would print as a dot, under twice its width across. */
+function tinyLoop(line, wide) {
+  const end = line.at(-1);
+  if (line[0][0] !== end[0] || line[0][1] !== end[1]) return false;
+  return [0, 1].every((k) => Math.max(...line.map((p) => p[k])) - Math.min(...line.map((p) => p[k])) < 2 * wide);
+}
+
 // ---------- water of your own ----------
 
 /** An area of water's level when it is first imported (mm up: sunk as lakes are), and its colour on the map. */
