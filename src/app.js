@@ -1628,13 +1628,16 @@ async function buildModel() {
       const numbered = core.markNumbers(set.marks).some((v) => v != null);
       ceilMm = core.stampCeilMm({ highMm, baseMm: builtSet.baseMm, raiseMm: core.stampRaiseMm(set, { hasRoads: Boolean(roadReply), hasBorders: Boolean(borders), hasWater: Boolean(waterReply), buildingMm, numbered }) });
     }
-    const pieces = read.map(({ piece, heights, placed, buildings }) => {
+    const shores = set.shoreMm > 0 ? read.map((r) => core.shorePoints(r.heights, n)) : null;
+    // laid out once for the whole set, then cut to each piece
+    const laidBorders = borders && core.layBorders(borders, plan, { mmPerMetre: set.widthMm / (plan.pieceKm * 1000), levels: set.borderMm, widths: set.borderWidthMm, n, shores });
+    const pieces = read.map(({ piece, heights, placed, buildings }, at) => {
       const scaled = core.printHeights(heights, { ...builtSet, lowM }, cut?.used);
       // the preview's blue: water lies at the base, under even empty land
       if (span?.water) scaled.seaMm = builtSet.baseMm + density.DENSITY_LAND_MM / 2;
       const bins = anyCuts ? fitBins(piece, scaled.mm) : null;
       const binClear = bins?.placed.map((b) => b.clear) || [];
-      const shore = set.shoreMm > 0 ? core.shorePoints(heights, n) : null;
+      const shore = shores?.[at] ?? null;
       if (shore) scaled.mm = core.markShore(scaled.mm, shore, set.shoreMm, set.shoreRidge);
       // Water and sunk roads are cut before the buildings and raised roads are stood on the ground, so they reach down into it rather than float.
       let water = null;
@@ -1677,9 +1680,8 @@ async function buildModel() {
       // Borders leave the heights out of it: land below sea level (the Jordan valley, the Caspian's shore) has borders too.
       let borderWays = null, borderMask = null;
       if (borders) {
-        borderWays = core.borderLines(borders, { frame: piece.frame, widthMm: set.widthMm, mmPerMetre: scaled.mmPerMetre, levels: set.borderMm, widths: set.borderWidthMm,
-          pieces: outline?.pieces, n, shore, water: water?.areas });
-        if (binClear.length) borderWays = core.linesClearOf(borderWays, binClear, core.BORDER_WIDTH_MIN_MM);
+        borderWays = core.pieceBorders(laidBorders, { x0: piece.x0, y0: piece.y0 - plan.bottomMm, widthMm: set.widthMm, pieces: outline?.pieces, n, water: water?.areas });
+        if (binClear.length) borderWays = core.linesClearOf(borderWays, binClear);
         const sunk = core.carveRoads(scaled.mm, borderWays, n, { ...pieceSet, ...scaled });
         scaled.mm = sunk.mm;
         borderMask = sunk.mask;
