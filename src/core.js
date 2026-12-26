@@ -1372,6 +1372,7 @@ export function printKml({ centre, set, model = null, stlFile = '', made = new D
     ['buildingDefaultM', 'Building height where OSM has none (m)', set.buildingDefaultM ?? DEFAULT_BUILDING_M],
     ...Object.keys(ROAD_CLASSES).map((cls) => [`${cls}Mm`, `${cap(cls)} roads from OpenStreetMap (mm up, negative sunk, 0 for none)`, set.roadMm?.[cls] ?? 0]),
     ...Object.entries(roadWidths(set.roadWidthMm)).map(([cls, mm]) => [`${cls}WidthMm`, `${cap(cls)} road width on the model (mm)`, mm]),
+    ['landBridges', 'Bridges over land as level decks, from OpenStreetMap (1 yes, 0 no)', set.landBridges ? 1 : 0],
     ...Object.entries(WATER_KEYS).map(([kind, k]) => [k, `${WATER_KINDS[kind]} from OpenStreetMap (mm up, negative sunk, 0 for none)`, set.waterMm?.[kind] ?? 0]),
     ...Object.entries(BORDER_KEYS).map(([kind, k]) => [`${k}Mm`, `${BORDER_KINDS[kind].name} from Natural Earth (mm up, negative sunk, 0 for none)`, set.borderMm?.[kind] ?? 0]),
     ...Object.entries(borderWidths(set.borderWidthMm)).map(([kind, mm]) => [`${BORDER_KEYS[kind]}WidthMm`, `${BORDER_KINDS[kind].name}' width on the model (mm)`, mm]),
@@ -1621,6 +1622,8 @@ export function parsePrintKml(text) {
       // files from before road widths were typed have each class at its width in ROAD_CLASSES
       roadWidthMm: Object.fromEntries(Object.keys(ROAD_CLASSES).map((cls) => [cls,
         values[`${cls}WidthMm`] != null ? num(`${cls}WidthMm`, ROAD_WIDTH_MIN_MM, ROAD_WIDTH_MAX_MM) : ROAD_WIDTHS[cls]])),
+      // files from before bridges over land have their roads follow the ground, as they did
+      landBridges: values.landBridges === '1',
       // files from before lakes and rivers have none, and from before a level for each kind have them all sunk one depth
       waterMm: Object.fromEntries(Object.entries(WATER_KEYS).map(([kind, k]) => [kind,
         values[k] != null ? num(k, -10, 10) : values.waterMm != null ? -num('waterMm', 0, 10) : 0])),
@@ -3161,7 +3164,7 @@ export function binTriangles(zMm, n, widthMm, cells, bins) {
 function outsideRing(line, ring) {
   const runs = [];
   let run = null;
-  const at = (p, q, t) => [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])];
+  const at = (p, q, t) => p.map((v, i) => v + t * (q[i] - v));
   for (let s = 0; s + 1 < line.length; s++) {
     const p = line[s], q = line[s + 1];
     const dx = q[0] - p[0], dy = q[1] - p[1], len2 = dx * dx + dy * dy || 1;
@@ -4066,7 +4069,8 @@ export function joinLines(lines) {
 
 /**
  * A line cut to a convex polygon running counter-clockwise (Cyrus-Beck on
- * each segment), as the runs of it inside.
+ * each segment), as the runs of it inside. Points may carry more than x and y,
+ * which is cut in proportion.
  */
 export function clipLine(line, clip) {
   const runs = [];
@@ -4083,7 +4087,8 @@ export function clipLine(line, clip) {
       else if (sq < 0) t1 = Math.min(t1, sp / (sp - sq));
     }
     if (t0 > t1) { run = null; continue; }
-    const at = (t) => [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])];
+    // a planned road's points (x, y and more) come through exactly, so what shares one is still found
+    const at = (t) => (t === 1 && q.length > 2 ? q.slice() : p.map((v, i) => v + t * (q[i] - v)));
     if (!run || t0 > 0) { run = [at(t0)]; runs.push(run); }
     run.push(at(t1));
     if (t1 < 1) run = null;
@@ -4106,23 +4111,24 @@ export const lineLength = (line) => line.reduce((s, p, i) => (i ? s + Math.hypot
 export function roadLines(osm, bounds, widthMm, { frame = null, pieces = null, widths = ROAD_WIDTHS } = {}) {
   const toMm = frame ? (g) => frame.toMm(g.lon, g.lat) : (g) => [((g.lon - bounds.west) / (bounds.east - bounds.west)) * widthMm,
     ((g.lat - bounds.south) / (bounds.north - bounds.south)) * widthMm];
-  const clips = pieces || [[[0, 0], [widthMm, 0], [widthMm, widthMm], [0, widthMm]]];
   const byClass = new Map(Object.keys(ROAD_CLASSES).map((c) => [c, []]));
-  for (const el of osm.elements || []) {
-    const tags = el.tags || {};
-    if (el.type !== 'way' || !byClass.has(tags.highway) || !el.geometry) continue;
-    if ((tags.tunnel && tags.tunnel !== 'no') || tags.covered === 'yes' || tags.area === 'yes') continue;
-    byClass.get(tags.highway).push(el.geometry.map(toMm));
-  }
-  const out = [];
-  for (const [cls, ways] of byClass) {
-    for (const line of joinLines(ways)) {
-      for (const clip of clips) {
-        for (const run of clipLine(line, clip)) if (lineLength(run) >= (widths[cls] ?? ROAD_WIDTHS[cls])) out.push({ cls, line: run });
-      }
-    }
-  }
-  return out;
+  for (const { cls, line } of roadWays(osm, toMm)) byClass.get(cls).push(line);
+  const roads = [...byClass].flatMap(([cls, ways]) => joinLines(ways).map((line) => ({ cls, line })));
+  return cutRoads(roads, widthMm, pieces, widths);
+}
+
+/** The roads of an Overpass reply that can print, a way each, as { cls, line, tags }, line placed by toMm({ lon, lat }). */
+function roadWays(osm, toMm) {
+  return (osm.elements || []).filter(({ type, tags = {}, geometry }) => type === 'way' && Object.hasOwn(ROAD_CLASSES, tags.highway) && geometry
+    && !(tags.tunnel && tags.tunnel !== 'no') && tags.covered !== 'yes' && tags.area !== 'yes')
+    .map(({ tags, geometry }) => ({ cls: tags.highway, line: geometry.map(toMm), tags }));
+}
+
+/** Roads cut to a square widthMm across, or to its pieces (convex), each run keeping its road's fields; one shorter than its width is dropped. */
+function cutRoads(roads, widthMm, pieces, widths) {
+  const clips = pieces || [[[0, 0], [widthMm, 0], [widthMm, widthMm], [0, widthMm]]];
+  return roads.flatMap((road) => clips.flatMap((clip) => clipLine(road.line, clip)
+    .filter((run) => lineLength(run) >= (widths[road.cls] ?? ROAD_WIDTHS[road.cls])).map((line) => ({ ...road, line }))));
 }
 
 /** A bridge's deck, from its top down to its open underside (mm on the model). */
@@ -4136,6 +4142,17 @@ export const BRIDGE_DECK_MM = 0.6;
 export const BRIDGE_SPAN_MM = 20;
 /** A pier's length along the road (mm on the model), filled down to the riverbed. */
 export const PIER_MM = 1;
+/**
+ * A bridge over land is open underneath only where its deck clears the ground
+ * and any road below by this much (mm on the model), and filled where it
+ * doesn't: it is what the bridge test's spans clear, and a thinner slit would
+ * likely close up. An overpass on flat ground clears it by 1 mm, so it is solid.
+ */
+export const BRIDGE_CLEAR_MM = 1.2;
+/** How far a bridge's deck stands over the top of a road it crosses (mm on the model): two 0.2 mm layers. */
+export const BRIDGE_OVER_MM = 0.4;
+/** The slope of the ramps up to a deck raised over another road: 1 mm up in this many along. */
+export const BRIDGE_RAMP = 3;
 
 /**
  * Each road as its own closed solid, as STL triangles (three points each) to
@@ -4154,44 +4171,31 @@ export const PIER_MM = 1;
  * under the deck rather than the road damming it. A crossing longer than
  * BRIDGE_SPAN_MM stands on piers (PIER_MM long, down to the bed) at most that
  * far apart. A crossing that runs off the print keeps its one bank's level.
+ *
+ * A road from planBridges (cut by plannedRoads) takes its top from the plan
+ * where it is on a bridge or raised for one, and is open under a bridge only
+ * where that clears the ground and any road below by BRIDGE_CLEAR_MM. bridges
+ * ({ plan, at }), for tracks, has a raised track that runs along such a road
+ * ride on its deck rather than lie buried under it.
  */
-export function roadTriangles(roads, zMm, n, { widthMm, mmPerMetre, levels = ROAD_LEVELS, widths = ROAD_WIDTHS, water = null }) {
-  const step = widthMm / (n - 1);
-  // the lowest and highest corner of the grid cell under a point: the terrain over the cell lies between
-  const cellSpan = (x, y) => {
-    const i = Math.max(0, Math.min(n - 2, Math.floor(x / step))), j = Math.max(0, Math.min(n - 2, Math.floor(n - 1 - y / step)));
-    const zs = [zMm[j * n + i], zMm[j * n + i + 1], zMm[(j + 1) * n + i], zMm[(j + 1) * n + i + 1]];
-    return [Math.min(...zs), Math.max(...zs)];
-  };
-  const dir = (a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1; return [dx / l, dy / l]; };
+export function roadTriangles(roads, zMm, n, { widthMm, mmPerMetre, levels = ROAD_LEVELS, widths = ROAD_WIDTHS, water = null, bridges = null }) {
+  const step = widthMm / (n - 1), ground = gridGround(zMm, n, widthMm, water);
   const tris = [];
   for (const way of roads) {
     const liftMm = wayLevel(way, levels);
     if (liftMm <= 0) continue;
-    const half = wayHalf(way, mmPerMetre, widths);
     const pts = roadPoints(way.line, step);
     const m = pts.length;
     if (m < 2) continue;
-    const wet = water ? pts.map(([x, y]) => water[nearestPoint(x, y, n, step)] === 1) : null;
-    const smooth = roadGround(pts, zMm, n, widthMm, wet);
-    const sides = [], tops = [], bottoms = [];
-    for (let k = 0; k < m; k++) {
-      // the point's left is square to the mean of the directions either side, pushed out at a bend so the sides stay parallel
-      const d0 = dir(pts[Math.max(0, k - 1)], pts[k === 0 ? 1 : k]), d1 = dir(pts[k === m - 1 ? m - 2 : k], pts[Math.min(m - 1, k + 1)]);
-      let tx = d0[0] + d1[0], ty = d0[1] + d1[1];
-      const tl = Math.hypot(tx, ty);
-      if (tl < 1e-9) [tx, ty] = d1; else { tx /= tl; ty /= tl; }
-      const miter = 1 / Math.max(0.5, tx * d1[0] + ty * d1[1]); // at most twice out, at a hairpin
-      const ox = -ty * half * miter, oy = tx * half * miter;
-      const [x, y] = pts[k];
-      const L = [x + ox, y + oy], R = [x - ox, y - oy];
-      const spans = [cellSpan(x, y), cellSpan(...L), cellSpan(...R)];
-      const bottom = Math.max(0, Math.min(...spans.map((s) => s[0])) - 0.2);
-      sides.push([L, R]);
-      bottoms.push(bottom);
-      tops.push(Math.max(smooth[k] + liftMm, Math.max(...spans.map((s) => s[1])) + 0.2, bottom + 0.4));
+    const half = wayHalf(way, mmPerMetre, widths);
+    const decks = way.deck ? pts.map((p) => way.deck(p[2])) : null;
+    const { along, wet, off, sides, tops, bottoms, highs } = roadSection(pts, half, liftMm, ground, decks && decks.map((d) => d.over));
+    if (decks) decks.forEach((d, k) => { if (d.top != null) tops[k] = Math.max(d.top, highs[k] + 0.2, bottoms[k] + 0.4); });
+    else if (wet) levelDecks(along, wet, tops);
+    if (off) {
+      openDecks(along, off.map((v, k) => v && (Boolean(wet?.[k]) || tops[k] - BRIDGE_DECK_MM - Math.max(highs[k], decks[k].under) >= BRIDGE_CLEAR_MM)), tops, bottoms);
     }
-    if (wet) bridgeDecks(pts, wet, tops, bottoms);
+    if (bridges) rideDecks(pts, along, bridges, tops, bottoms);
     // counter-clockwise looking back along the road: top left, top right, bottom right, bottom left
     const sections = sides.map(([L, R], k) => [[L[0], L[1], tops[k]], [R[0], R[1], tops[k]], [R[0], R[1], bottoms[k]], [L[0], L[1], bottoms[k]]]);
     for (let k = 0; k + 1 < m; k++) {
@@ -4208,6 +4212,58 @@ export function roadTriangles(roads, zMm, n, { widthMm, mmPerMetre, levels = ROA
   return tris;
 }
 
+/**
+ * The ground of one square's grid (zMm, row 0 north) as roads read it: at,
+ * its height at a point (mm); span, the lowest and highest corner of the grid
+ * cell under it, which the terrain over the cell lies between; and wet,
+ * whether it is over sunk water (null with none).
+ */
+function gridGround(zMm, n, widthMm, water = null) {
+  const step = widthMm / (n - 1);
+  return {
+    at: (x, y) => gridAt(zMm, n, widthMm, x, y),
+    span: (x, y) => {
+      const i = Math.max(0, Math.min(n - 2, Math.floor(x / step))), j = Math.max(0, Math.min(n - 2, Math.floor(n - 1 - y / step)));
+      const zs = [zMm[j * n + i], zMm[j * n + i + 1], zMm[(j + 1) * n + i], zMm[(j + 1) * n + i + 1]];
+      return [Math.min(...zs), Math.max(...zs)];
+    },
+    wet: water && ((x, y) => water[nearestPoint(x, y, n, step)] === 1),
+  };
+}
+
+/**
+ * A road's sides ([left, right] at each of its points), tops, bottoms, and
+ * highest ground under it, before any deck is levelled; its distance along;
+ * and which points are over sunk water (wet, null for none) and off the
+ * ground (off: wet, or marked in over, on a bridge).
+ */
+function roadSection(pts, half, liftMm, ground, over = null) {
+  const dir = (a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1; return [dx / l, dy / l]; };
+  const m = pts.length, along = alongLine(pts);
+  const wet = ground.wet ? pts.map(([x, y]) => ground.wet(x, y)) : null;
+  const off = over ? over.map((v, k) => v || Boolean(wet?.[k])) : wet;
+  const smooth = roadGround(pts, ground, off);
+  const sides = [], tops = [], bottoms = [], highs = [];
+  for (let k = 0; k < m; k++) {
+    // the point's left is square to the mean of the directions either side, pushed out at a bend so the sides stay parallel
+    const d0 = dir(pts[Math.max(0, k - 1)], pts[k === 0 ? 1 : k]), d1 = dir(pts[k === m - 1 ? m - 2 : k], pts[Math.min(m - 1, k + 1)]);
+    let tx = d0[0] + d1[0], ty = d0[1] + d1[1];
+    const tl = Math.hypot(tx, ty);
+    if (tl < 1e-9) [tx, ty] = d1; else { tx /= tl; ty /= tl; }
+    const miter = 1 / Math.max(0.5, tx * d1[0] + ty * d1[1]); // at most twice out, at a hairpin
+    const ox = -ty * half * miter, oy = tx * half * miter;
+    const [x, y] = pts[k];
+    const L = [x + ox, y + oy], R = [x - ox, y - oy];
+    const spans = [ground.span(x, y), ground.span(...L), ground.span(...R)];
+    const bottom = Math.max(0, Math.min(...spans.map((s) => s[0])) - 0.2);
+    sides.push([L, R]);
+    bottoms.push(bottom);
+    highs.push(Math.max(...spans.map((s) => s[1])));
+    tops.push(Math.max(smooth[k] + liftMm, highs[k] + 0.2, bottom + 0.4));
+  }
+  return { along, wet, off, sides, tops, bottoms, highs };
+}
+
 /** A way's level: its own levelMm (a track's), or its class's in levels. */
 const wayLevel = (way, levels) => way.levelMm ?? levels[way.cls] ?? 0;
 
@@ -4222,13 +4278,13 @@ function wayHalf(way, mmPerMetre, widths = ROAD_WIDTHS) {
   return Math.max(widths[way.cls] ?? ROAD_WIDTHS[way.cls], widthM * mmPerMetre) / 2;
 }
 
-/** A road line's points at most step apart, keeping the line's own corners. */
-function roadPoints(line, step) {
+/** A road line's points at most step apart, keeping the line's own corners, and at least two parts to a leg that split(a, b) picks. */
+function roadPoints(line, step, split = null) {
   const pts = [line[0]];
   for (let k = 1; k < line.length; k++) {
-    const [ax, ay] = line[k - 1], [bx, by] = line[k];
-    const parts = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / step));
-    for (let s = 1; s <= parts; s++) pts.push([ax + ((bx - ax) * s) / parts, ay + ((by - ay) * s) / parts]);
+    const a = line[k - 1], b = line[k];
+    const parts = Math.max(split?.(a, b) ? 2 : 1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / step));
+    for (let s = 1; s <= parts; s++) pts.push(a.map((v, i) => v + ((b[i] - v) * s) / parts));
   }
   return pts;
 }
@@ -4249,10 +4305,10 @@ const nearestPoint = (x, y, n, step) => Math.max(0, Math.min(n - 1, Math.round(n
  * count only where the window holds no dry ground, so a bank isn't pulled
  * down by the water beside it.
  */
-function roadGround(pts, zMm, n, widthMm, wet = null) {
+function roadGround(pts, groundOf, wet = null) {
   const m = pts.length;
   const along = alongLine(pts);
-  const ground = pts.map(([x, y]) => gridAt(zMm, n, widthMm, x, y));
+  const ground = pts.map(([x, y]) => groundOf.at(x, y));
   const out = [];
   let lo = 0, hi = 0, sum = 0, count = 0, dry = 0, dryCount = 0;
   for (let k = 0; k < m; k++) {
@@ -4269,33 +4325,387 @@ function roadGround(pts, zMm, n, widthMm, wet = null) {
   return out;
 }
 
-/**
- * Turns each run of a road's points over water (wet) into a bridge, in place:
- * tops run straight between the tops of the dry points either side (or level
- * with the one there is), never lower than the top the point had, and
- * bottoms rise to BRIDGE_DECK_MM under them, except at piers, spaced evenly
- * no more than BRIDGE_SPAN_MM apart, which keep the bottom they had.
- */
-function bridgeDecks(pts, wet, tops, bottoms) {
-  const m = pts.length, along = alongLine(pts);
+/** Calls each(a, b, before, after) for every run of points marked in flags: its first and last, and the points either side, null past an end. */
+function eachRun(flags, each) {
+  const m = flags.length;
   for (let a = 0; a < m; a++) {
-    if (!wet[a]) continue;
+    if (!flags[a]) continue;
     let b = a;
-    while (b + 1 < m && wet[b + 1]) b++;
-    const before = a > 0 ? a - 1 : null, after = b + 1 < m ? b + 1 : null;
+    while (b + 1 < m && flags[b + 1]) b++;
+    each(a, b, a > 0 ? a - 1 : null, b + 1 < m ? b + 1 : null);
+    a = b;
+  }
+}
+
+/**
+ * Levels each run of a road's points off the ground, in place: tops run
+ * straight between the tops of the points either side (or level with the one
+ * there is), never lower than the top the point had.
+ */
+function levelDecks(along, off, tops) {
+  eachRun(off, (a, b, before, after) => {
     const deckAt = (k) => before != null && after != null
       ? tops[before] + ((tops[after] - tops[before]) * (along[k] - along[before])) / (along[after] - along[before])
       : before != null ? tops[before] : after != null ? tops[after] : Math.max(...tops.slice(a, b + 1));
+    for (let k = a; k <= b; k++) tops[k] = Math.max(tops[k], deckAt(k));
+  });
+}
+
+/**
+ * Opens each run of a road's points marked in open, in place: bottoms rise to
+ * BRIDGE_DECK_MM under the tops, except at piers, spaced evenly no more than
+ * BRIDGE_SPAN_MM apart, which keep the bottom they had.
+ */
+function openDecks(along, open, tops, bottoms) {
+  eachRun(open, (a, b, before, after) => {
     const from = along[before ?? a], spanMm = along[after ?? b] - from;
     const spans = Math.ceil(spanMm / BRIDGE_SPAN_MM - 1e-9);
     const piers = [];
     for (let s = 1; s < spans; s++) piers.push(from + (spanMm * s) / spans);
     for (let k = a; k <= b; k++) {
-      tops[k] = Math.max(tops[k], deckAt(k));
       if (!piers.some((p) => Math.abs(along[k] - p) <= PIER_MM / 2)) bottoms[k] = Math.max(bottoms[k], tops[k] - BRIDGE_DECK_MM);
     }
-    a = b;
+  });
+}
+
+/** A line's box, [west, south, east, north]. */
+const lineBox = (line) => line.reduce((b, [x, y]) => [Math.min(b[0], x), Math.min(b[1], y), Math.max(b[2], x), Math.max(b[3], y)], [Infinity, Infinity, -Infinity, -Infinity]);
+
+/** The legs of roads' lines ({ pts }) by where they are: near(box) gives each [road, leg] that may meet a box, once. */
+function legIndex(roads, cellMm = 4) {
+  const cells = new Map();
+  const over = ([w, s, e, n], each) => {
+    for (let x = Math.floor(w / cellMm); x <= Math.floor(e / cellMm); x++) for (let y = Math.floor(s / cellMm); y <= Math.floor(n / cellMm); y++) each(`${x},${y}`);
+  };
+  for (const road of roads) {
+    for (let k = 0; k + 1 < road.pts.length; k++) {
+      const leg = [road, k];
+      over(lineBox([road.pts[k], road.pts[k + 1]]), (key) => { if (cells.has(key)) cells.get(key).push(leg); else cells.set(key, [leg]); });
+    }
   }
+  return (box) => {
+    const found = new Set();
+    over(box, (key) => { for (const leg of cells.get(key) || []) found.add(leg); });
+    return found;
+  };
+}
+
+/** A point's key, for finding where ways share one. */
+const nodeKey = (p) => `${p[0]},${p[1]}`;
+
+/**
+ * The raised roads' bridges over land (ways tagged bridge=*) as level decks,
+ * worked out over the whole print before any of it is cut to pieces, so both
+ * sides of a cut agree. grids are the print's squares, each { x0, y0, mm,
+ * water }: its south-west corner on the whole print, its terrain in mm, and
+ * its sunk water (roadTriangles' water). toMm places { lon, lat } on the
+ * whole print.
+ *
+ * - A bridge runs straight between the roads' tops at its ends, through
+ *   changes of road class; where bridges fork, the fork's height is weighed
+ *   between the ends it leads to. One that runs off the print keeps the level
+ *   of the end that is on it.
+ * - A bridge is raised, all of it alike, to stand BRIDGE_OVER_MM over each
+ *   raised road it crosses that is on no bridge, or on one of a lower layer
+ *   (1 where OSM has none). Ways that share a point there meet, and don't cross.
+ * - What a raised road joins is raised as much there, and ramps down away
+ *   from it, 1 mm in BRIDGE_RAMP.
+ *
+ * Returns { roads, along }: roads for plannedRoads, each { cls, line, deck },
+ * line's points [x, y, s] with s the distance along the road, and deck(s) its
+ * { top, over, under }: its top in mm (null where the bridges leave it alone),
+ * whether it is on a bridge, and the top of the road under it (-Infinity for
+ * none); and along(x, y, dir), for rideDecks.
+ */
+export function planBridges(osm, grids, n, { widthMm, mmPerMetre, toMm, levels = ROAD_LEVELS, widths = ROAD_WIDTHS }) {
+  const step = widthMm / (n - 1);
+  // the box round the squares, whose corner needn't be 0, 0: a set taller than it is wide starts under it
+  const [west, south] = [Math.min(...grids.map((g) => g.x0)), Math.min(...grids.map((g) => g.y0))];
+  const [east, north] = [Math.max(...grids.map((g) => g.x0)) + widthMm, Math.max(...grids.map((g) => g.y0)) + widthMm];
+  const grounds = grids.map((g) => ({ ...g, ...gridGround(g.mm, n, widthMm, g.water) }));
+  const mid = widthMm / 2;
+  const gridOf = (x, y) => grounds.reduce((a, b) => (Math.max(Math.abs(x - b.x0 - mid), Math.abs(y - b.y0 - mid)) < Math.max(Math.abs(x - a.x0 - mid), Math.abs(y - a.y0 - mid)) - 1e-9 ? b : a));
+  const onGrid = (what) => (x, y) => { const g = gridOf(x, y); return g[what] ? g[what](x - g.x0, y - g.y0) : false; };
+  const ground = { at: onGrid('at'), span: onGrid('span'), wet: grids.some((g) => g.water) ? onGrid('wet') : null };
+
+  // which ways are bridges, by leg, and what meets at each point
+  const layerOf = new Map(), meets = new Map(), byClass = new Map(Object.keys(ROAD_CLASSES).map((c) => [c, []]));
+  const legKey = (a, b) => `${nodeKey(a)}|${nodeKey(b)}`;
+  for (const { cls, line, tags } of roadWays(osm, toMm)) {
+    byClass.get(cls).push(line);
+    if (!(levels[cls] > 0)) continue;
+    const bridge = Boolean(tags.bridge && tags.bridge !== 'no'), layer = Number.parseInt(tags.layer, 10);
+    line.forEach((p, i) => {
+      const key = nodeKey(p), at = meets.get(key) || { bridges: 0, ground: 0 };
+      meets.set(key, at);
+      at[bridge ? 'bridges' : 'ground']++;
+      if (bridge && i) for (const leg of [legKey(line[i - 1], p), legKey(p, line[i - 1])]) layerOf.set(leg, Number.isFinite(layer) ? layer : 1);
+    });
+  }
+
+  const roads = [], items = [];
+  for (const [cls, ways] of byClass) {
+    for (const joined of joinLines(ways)) {
+      const along = alongLine(joined), line = joined.map((p, i) => [p[0], p[1], along[i]]);
+      const road = { cls, line, runs: [] };
+      road.deck = (s) => deckOf(road.runs, s);
+      roads.push(road);
+      if (!(levels[cls] > 0)) continue;
+      const parts = [];
+      for (let i = 1; i < joined.length; i++) {
+        const layer = layerOf.get(legKey(joined[i - 1], joined[i]));
+        if (layer != null) parts.push({ from: along[i - 1], to: along[i], layer });
+      }
+      // a point is on a bridge between two of its legs, or where another bridge carries on, unless a road on the ground meets it
+      const onBridge = (p) => {
+        const legs = parts.filter((r) => p[2] >= r.from - 1e-9 && p[2] <= r.to + 1e-9);
+        if (!legs.length) return false;
+        if (legs.some((r) => p[2] > r.from + 1e-9 && p[2] < r.to - 1e-9)) return true;
+        const at = meets.get(nodeKey(p));
+        return !at || (!at.ground && (legs.length > 1 || at.bridges > 1));
+      };
+      for (const run of clipLine(line, [[west, south], [east, south], [east, north], [west, north]])) {
+        // a bridge shorter than a grid step still has a point of its own
+        const pts = roadPoints(run, step, (a, b) => parts.some((r) => (a[2] + b[2]) / 2 > r.from && (a[2] + b[2]) / 2 < r.to)), half = wayHalf({ cls }, mmPerMetre, widths);
+        const over = pts.map(onBridge);
+        const { off, tops } = roadSection(pts, half, levels[cls], ground, over);
+        const item = { id: items.length, pts, s: pts.map((p) => p[2]), half, parts, over, off, tops, rise: pts.map(() => 0), under: pts.map(() => -Infinity) };
+        road.runs.push(item);
+        items.push(item);
+      }
+    }
+  }
+  const shared = sharedPoints(items, meets);
+  levelTogether(items, shared);
+  for (const it of items) it.flat = it.tops.slice();
+  const raised = Object.values(levels).filter((v) => v > 0);
+  raiseOver(items, shared, step, Math.max(...raised) - Math.min(...raised) + BRIDGE_OVER_MM);
+  for (const it of items) it.set = it.pts.map((_, k) => it.off[k] || it.rise[k] > 1e-6);
+  const near = legIndex(items.filter((it) => it.set.some(Boolean)));
+  return { roads, along: (x, y, dir) => deckAlong(near, x, y, dir) };
+}
+
+/** planBridges' roads cut to one of its squares, at its x0, y0, or to that square's pieces, as roadLines gives them. */
+export function plannedRoads(plan, [x0, y0], widthMm, { pieces = null, widths = ROAD_WIDTHS } = {}) {
+  return cutRoads(plan.roads.map(({ cls, line, deck }) => ({ cls, line: line.map(([x, y, s]) => [x - x0, y - y0, s]), deck })), widthMm, pieces, widths);
+}
+
+/** A planned road's { top, over, under } a distance s along it, from its runs on the print (planBridges' items). */
+function deckOf(runs, s) {
+  const it = runs.find((r) => s >= r.s[0] - 1e-6 && s <= r.s.at(-1) + 1e-6);
+  if (!it) return { top: null, over: false, under: -Infinity };
+  let a = 0, b = it.s.length - 1;
+  while (b - a > 1) { const mid = (a + b) >> 1; if (it.s[mid] <= s) a = mid; else b = mid; }
+  const t = Math.max(0, Math.min(1, (s - it.s[a]) / (it.s[b] - it.s[a] || 1)));
+  const at = t < 1e-6 ? [a] : t > 1 - 1e-6 ? [b] : [a, b];
+  const one = at.length === 1;
+  return {
+    top: at.some((k) => it.set[k]) ? (one ? it.tops[at[0]] : it.tops[a] + t * (it.tops[b] - it.tops[a])) : null,
+    over: at.some((k) => it.over[k]),
+    under: Math.max(...at.map((k) => it.under[k])),
+  };
+}
+
+/** Where planBridges' items share a point, as lists of [item, point index]. */
+function sharedPoints(items, meets) {
+  const at = new Map();
+  for (const it of items) {
+    it.pts.forEach((p, k) => {
+      const key = nodeKey(p);
+      if (!meets.has(key)) return;
+      if (at.has(key)) at.get(key).push([it, k]); else at.set(key, [[it, k]]);
+    });
+  }
+  return [...at.values()].filter((l) => l.length > 1);
+}
+
+/**
+ * Levels the runs of roads off the ground, in place, together where they
+ * share a point: each stretch between two such points, or a point and the
+ * ground, runs straight, never lower than the tops there were. A shared
+ * point's height is the mean of the next ones along, the nearer weighing
+ * more, which on a road that only carries on is the straight line through.
+ */
+function levelTogether(items, shared) {
+  const nodes = new Map(), idOf = new Map(items.map((it) => [it, new Map()]));
+  shared.forEach((list, i) => {
+    const off = list.filter(([it, k]) => it.off[k]);
+    if (off.length > 1) for (const [it, k] of off) idOf.get(it).set(k, `n${i}`);
+  });
+  const node = (id, z, fixed) => {
+    if (!nodes.has(id)) nodes.set(id, { z, fixed, next: [] });
+    const v = nodes.get(id);
+    if (!fixed) v.z = Math.max(v.z, z);
+    return v;
+  };
+  const stretches = [];
+  items.forEach((it, i) => {
+    eachRun(it.off, (a, b, before, after) => {
+      const ids = idOf.get(it), stops = [];
+      const stop = (k, fixed) => stops.push([k, node(ids.get(k) ?? `${i},${k}`, it.tops[k], fixed)]);
+      if (before != null) stop(before, true);
+      for (let k = a; k <= b; k++) if (ids.has(k) || (k === a && before == null) || (k === b && after == null)) stop(k, false);
+      if (after != null) stop(after, true);
+      for (let j = 1; j < stops.length; j++) {
+        const [k0, p] = stops[j - 1], [k1, q] = stops[j], len = it.s[k1] - it.s[k0];
+        if (!(len > 0)) continue;
+        p.next.push([q, 1 / len]); q.next.push([p, 1 / len]);
+        stretches.push([it, k0, k1, p, q]);
+      }
+    });
+  });
+  // bridges that reach no ground on the print lie level at their highest
+  const seen = new Set();
+  for (const v of nodes.values()) {
+    if (seen.has(v)) continue;
+    const group = [v]; seen.add(v);
+    for (const g of group) for (const [q] of g.next) if (!seen.has(q)) { seen.add(q); group.push(q); }
+    const fixed = group.filter((g) => g.fixed), free = group.filter((g) => !g.fixed);
+    const level = Math.max(...(fixed.length ? fixed : group).map((g) => g.z));
+    for (const g of free) g.z = level;
+    if (!fixed.length) continue;
+    for (let turn = 0, moved = 1; turn < 5000 && moved > 1e-9; turn++) {
+      moved = 0;
+      for (const g of free) {
+        const z = g.next.reduce((t, [q, w]) => t + q.z * w, 0) / g.next.reduce((t, [, w]) => t + w, 0);
+        moved = Math.max(moved, Math.abs(z - g.z));
+        g.z = z;
+      }
+    }
+  }
+  for (const [it, k0, k1, p, q] of stretches) {
+    for (let k = k0; k <= k1; k++) if (it.off[k]) it.tops[k] = Math.max(it.tops[k], p.z + ((q.z - p.z) * (it.s[k] - it.s[k0])) / (it.s[k1] - it.s[k0]));
+  }
+}
+
+/** Raises a road by rise from point from to point to along it, and less by 1 in BRIDGE_RAMP past them; true if that raised it anywhere. */
+function raiseRun(it, from, to, rise) {
+  let raised = false;
+  const lift = (k) => {
+    const r = rise - Math.max(0, from - it.s[k], it.s[k] - to) / BRIDGE_RAMP;
+    if (r > it.rise[k] + 1e-9) { it.rise[k] = r; it.tops[k] = it.flat[k] + r; raised = true; }
+    return r > 0;
+  };
+  let mid = it.s.findIndex((s) => s >= from - 1e-9);
+  if (mid < 0) mid = it.s.length - 1;
+  for (let k = mid; k < it.s.length && lift(k); k++);
+  for (let k = mid - 1; k >= 0 && lift(k); k--);
+  return raised;
+}
+
+/**
+ * planBridges' raising: each bridge over the roads it crosses, and then what those raised join, until nothing
+ * moves. A road that a bridge crosses counts as raised by no more than levelMm
+ * for each layer below the bridge's, so roads that loop under themselves
+ * don't climb without end.
+ */
+function raiseOver(items, shared, step, levelMm) {
+  if (!items.some((it) => it.parts.length)) return;
+  const near = legIndex(items), crossings = [];
+  for (const up of items) {
+    eachRun(up.over, (a, b, before, after) => {
+      const first = before ?? a, last = after ?? b;
+      for (let k = first; k < last; k++) {
+        const p = up.pts[k], q = up.pts[k + 1], d = [q[0] - p[0], q[1] - p[1]];
+        const part = up.parts.find((r) => (up.s[k] + up.s[k + 1]) / 2 >= r.from && (up.s[k] + up.s[k + 1]) / 2 <= r.to);
+        if (!part) continue;
+        for (const [low, l] of near(lineBox([p, q]))) {
+          if (low === up && Math.abs(l - k) <= 1) continue;
+          const c = low.pts[l], e = low.pts[l + 1], g = [e[0] - c[0], e[1] - c[1]];
+          const det = d[0] * g[1] - d[1] * g[0], size = Math.hypot(...d) * Math.hypot(...g);
+          if (Math.abs(det) <= 1e-9 * size || !size) continue; // side by side
+          const t = ((c[0] - p[0]) * g[1] - (c[1] - p[1]) * g[0]) / det, u = ((c[0] - p[0]) * d[1] - (c[1] - p[1]) * d[0]) / det;
+          if (t < 0 || t > 1 || u < 0 || u > 1) continue;
+          const upAt = up.s[k] + t * (up.s[k + 1] - up.s[k]), lowAt = low.s[l] + u * (low.s[l + 1] - low.s[l]);
+          // at the bridge's end is a junction, not an overpass
+          if ((before != null && upAt - up.s[first] < 0.01) || (after != null && up.s[last] - upAt < 0.01)) continue;
+          const layers = low.parts.filter((r) => lowAt >= r.from && lowAt <= r.to).map((r) => r.layer);
+          if (layers.length && Math.max(...layers) >= part.layer) continue;
+          const sin = Math.max(0.3, Math.abs(det) / size); // a shallow crossing isn't followed for ever
+          crossings.push({ up, low, from: up.s[first], to: up.s[last], layer: part.layer, upAt, lowAt, reach: (low.half + up.half) / sin + step, upNear: low.half / sin + step, lowNear: up.half / sin + step, x: p[0] + t * d[0], y: p[1] + t * d[1] });
+        }
+      }
+    });
+  }
+  // two bridges that share a point meet there
+  const joins = new Set(shared.flatMap((list) => list.flatMap(([a, k]) => list.map(([b]) => `${a.id}|${b.id}|${a.pts[k][0].toFixed(4)},${a.pts[k][1].toFixed(4)}`))));
+  const real = crossings.filter((c) => !joins.has(`${c.up.id}|${c.low.id}|${c.x.toFixed(4)},${c.y.toFixed(4)}`)).sort((a, b) => a.layer - b.layer);
+  // the points within reach of a distance along a road, by index
+  const within = (it, at, reach) => {
+    let a = 0, b = it.s.length;
+    while (a < b) { const m = (a + b) >> 1; if (it.s[m] < at - reach) a = m + 1; else b = m; }
+    const ks = [];
+    for (; a < it.s.length && it.s[a] <= at + reach; a++) ks.push(a);
+    return ks;
+  };
+  // a road can be raised under a bridge by what it joins, so go round again
+  for (let turn = 0, moved = true; turn < 20 && moved; turn++) {
+    moved = false;
+    for (const { up, low, layer, from, to, upAt, lowAt, reach, upNear, lowNear } of real) {
+      const most = levelMm * Math.max(1, layer - 1);
+      const rise = Math.max(...within(low, lowAt, lowNear).map((k) => low.flat[k] + Math.min(low.rise[k], most))) + BRIDGE_OVER_MM - Math.min(...within(up, upAt, upNear).map((k) => up.flat[k]));
+      if (rise > 1e-9 && raiseRun(up, Math.min(from, upAt - reach), Math.max(to, upAt + reach), rise)) moved = true;
+    }
+    for (let again = moved; again;) {
+      again = false;
+      for (const list of shared) {
+        const rise = Math.max(...list.map(([it, k]) => it.rise[k]));
+        if (rise > 1e-9) for (const [it, k] of list) if (it.rise[k] < rise - 1e-9 && raiseRun(it, it.s[k], it.s[k], rise)) again = true;
+      }
+    }
+  }
+  for (const { up, low, upAt, lowAt, upNear, lowNear } of real) {
+    const top = Math.max(...within(low, lowAt, lowNear).map((k) => low.tops[k]));
+    for (const k of within(up, upAt, upNear)) up.under[k] = Math.max(up.under[k], top);
+  }
+}
+
+/** How far off a planned road's side a track still counts as on it (mm on the model): a GPS log's wander. */
+const RIDE_BESIDE_MM = 0.4;
+
+/** The planned road that a line through x, y heading dir ([dx, dy], a unit) runs along, off the ground or raised, as { top, over }: the highest, or null. */
+function deckAlong(near, x, y, dir) {
+  let best = null;
+  const reach = 6; // wider than half of any road at its widest typed; the real carriageway can be wider only on a small print
+  for (const [it, k] of near([x - reach, y - reach, x + reach, y + reach])) {
+    if (!it.set[k] && !it.set[k + 1]) continue;
+    const [ax, ay] = it.pts[k], dx = it.pts[k + 1][0] - ax, dy = it.pts[k + 1][1] - ay, len = Math.hypot(dx, dy);
+    if (!len || Math.abs(dir[0] * dx + dir[1] * dy) < 0.85 * len) continue; // it crosses
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (len * len)));
+    if (Math.hypot(ax + t * dx - x, ay + t * dy - y) > it.half + RIDE_BESIDE_MM) continue;
+    const top = it.tops[k] + t * (it.tops[k + 1] - it.tops[k]);
+    if (!best || top > best.top) best = { top, over: it.over[k] || it.over[k + 1] };
+  }
+  return best;
+}
+
+/**
+ * Has a raised track ride on the raised roads it runs along (bridges' plan,
+ * at the print's own x0, y0), in place: its top BRIDGE_OVER_MM over theirs,
+ * and on a bridge its floor inside the deck, so what is open under it stays
+ * open. A break of 2 mm or less in the road under it is run over.
+ */
+function rideDecks(pts, along, { plan, at }, tops, bottoms) {
+  const m = pts.length, ride = pts.map(([x, y], k) => {
+    let a = k, b = k;
+    while (a > 0 && along[k] - along[a] < 1) a--;
+    while (b + 1 < m && along[b] - along[k] < 1) b++;
+    const dx = pts[b][0] - pts[a][0], dy = pts[b][1] - pts[a][1], l = Math.hypot(dx, dy);
+    return l ? plan.along(x + at[0], y + at[1], [dx / l, dy / l]) : null;
+  });
+  const on = ride.map(Boolean);
+  eachRun(on.map((v) => !v), (a, b, before, after) => {
+    if (before == null || after == null || along[after] - along[before] > 2) return;
+    for (let k = a; k <= b; k++) {
+      const t = (along[k] - along[before]) / (along[after] - along[before]);
+      ride[k] = { top: ride[before].top + t * (ride[after].top - ride[before].top), over: ride[before].over && ride[after].over };
+    }
+  });
+  ride.forEach((r, k) => {
+    if (!r) return;
+    tops[k] = Math.max(tops[k], r.top + BRIDGE_OVER_MM);
+    if (r.over) bottoms[k] = Math.max(bottoms[k], r.top - BRIDGE_DECK_MM / 2);
+  });
 }
 
 // ---------- bridge test ----------
@@ -4512,7 +4922,7 @@ export function carveRoads(mm, roads, n, { widthMm, mmPerMetre, levels = ROAD_LE
     const half = wayHalf(way, mmPerMetre, widths);
     // half a grid step apart, so the nearest grid point moves at most one step each way between them
     const pts = roadPoints(way.line, step / 2);
-    const smooth = roadGround(pts, mm, n, widthMm);
+    const smooth = roadGround(pts, gridGround(mm, n, widthMm));
     stampLine(pts.map(([x, y], k) => ({ x, y, half, z: smooth[k] - depthMm })), n, widthMm, bed);
   }
   return setLevels(mm, bed, n, { skip, heights, minMm });

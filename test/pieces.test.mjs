@@ -92,7 +92,7 @@ test("a piece's label says where it goes, before the rest", () => {
 });
 
 test('a print KML keeps its pieces and outlines the whole set', () => {
-  const set = { sideKm: 40, widthMm: 250, cells: 626, pitchMm: 0.4, exaggeration: 2, surface: 'terrain', densityScale: 'root', tallMm: 20, fixedDensity: 0, baseMm: 3, seaFloorM: 0, depthStretch: 2, shoreMm: 0, shoreRidge: false, label: false, labelText: '', balance: false, invert: false, infillPercent: 15, cornerMm: 5, shape: 'square', aspect: 2, bearing: 0, buildings: false, buildingDefaultM: 7, roadMm: core.NO_ROADS, borderMm: core.NO_BORDERS, borderWidthMm: core.BORDER_WIDTHS, roadWidthMm: core.ROAD_WIDTHS, waterMm: core.NO_WATER, cols: 2, rows: 1, tracks: [], waters: [], bins: [], binClearMm: 0.4, marks: [] };
+  const set = { sideKm: 40, widthMm: 250, cells: 626, pitchMm: 0.4, exaggeration: 2, surface: 'terrain', densityScale: 'root', tallMm: 20, fixedDensity: 0, baseMm: 3, seaFloorM: 0, depthStretch: 2, shoreMm: 0, shoreRidge: false, label: false, labelText: '', balance: false, invert: false, infillPercent: 15, cornerMm: 5, shape: 'square', aspect: 2, bearing: 0, buildings: false, buildingDefaultM: 7, roadMm: core.NO_ROADS, landBridges: false, borderMm: core.NO_BORDERS, borderWidthMm: core.BORDER_WIDTHS, roadWidthMm: core.ROAD_WIDTHS, waterMm: core.NO_WATER, cols: 2, rows: 1, tracks: [], waters: [], bins: [], binClearMm: 0.4, marks: [] };
   const kml = core.printKml({ centre, set });
   assert.match(kml, /<Data name="mapScale">.*<value>1:80000<\/value>/);
   assert.match(kml, /2 × 1 pieces of 250 mm/);

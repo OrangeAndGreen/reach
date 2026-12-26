@@ -397,6 +397,15 @@
             <input id="print-road-secondary-width" class="road-width" type="number" step="0.1" min="0.2" max="5" value="0.6" title="mm across on the model, 0.2 to 5">
           </div>
         </div>
+        <div id="print-land-bridges-row" class="row" hidden>
+          <div class="field">
+            <label for="print-land-bridges">Bridges over land</label>
+            <select id="print-land-bridges" title="An overpass, or a bridge over a valley">
+              <option value="off" selected>Follow the ground</option>
+              <option value="on">Level decks</option>
+            </select>
+          </div>
+        </div>
         <p id="print-roads-hint" class="hint" hidden></p>
         <div class="row">
           <div class="field">
