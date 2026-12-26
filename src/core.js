@@ -4434,13 +4434,15 @@ function raiseOverRoads(items, step) {
     }
   });
   crossings.sort((a, b) => a.part.layer - b.part.layer);
-  const topsNear = (it, at, reach) => it.tops.filter((_, k) => Math.abs(it.along[k] - at) <= reach);
+  // each rise is measured from the tops before any of them, and the highest kept, so the crossings of a wide road don't add up
+  const unraised = new Map(items.map((it) => [it, it.tops.slice()]));
+  const topsNear = (tops, it, at, reach) => tops.filter((_, k) => Math.abs(it.along[k] - at) <= reach);
   for (let pass = 0; pass < 2; pass++) {
     for (const { up, low, part, upAt, lowAt, reach, upNear, lowNear } of crossings) {
-      const rise = Math.max(...topsNear(low, lowAt, lowNear)) + BRIDGE_OVER_MM - Math.min(...topsNear(up, upAt, upNear));
+      const rise = Math.max(...topsNear(low.tops, low, lowAt, lowNear)) + BRIDGE_OVER_MM - Math.min(...topsNear(unraised.get(up), up, upAt, upNear));
       if (!(rise > 1e-9)) continue;
       const from = Math.min(part.from, upAt - reach), to = Math.max(part.to, upAt + reach);
-      up.tops.forEach((z, k) => { up.tops[k] = z + Math.max(0, rise - Math.max(0, from - up.along[k], up.along[k] - to) / BRIDGE_RAMP); });
+      unraised.get(up).forEach((z, k) => { up.tops[k] = Math.max(up.tops[k], z + rise - Math.max(0, from - up.along[k], up.along[k] - to) / BRIDGE_RAMP); });
     }
   }
 }

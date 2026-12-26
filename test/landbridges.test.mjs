@@ -80,6 +80,12 @@ test('an overpass stands over the road it crosses, ramped either side, and that 
   near(Math.max(...plain.map((p) => p[2])), 6.2);
 });
 
+test('an overpass over several carriageways rises once, not once for each', () => {
+  const under = [17, 18.1, 19.2, 20.3, 21.4, 22.5].map((x) => way('motorway', [[x, 2], [x, 38]]));
+  const tris = core.roadTriangles(lines([...across('primary', 16, 23.5), ...under]), flat(), n, opts);
+  near(Math.max(...tris.map((p) => p[2])), 6.2 + core.BRIDGE_OVER_MM);
+});
+
 test('where two bridges cross, the higher layer is on top, and one layer is a junction', () => {
   const other = (layer) => way('primary', [[20.1, 12], [20.1, 28]], { bridge: 'yes', layer });
   const highest = (a, b) => {
