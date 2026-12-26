@@ -28,7 +28,7 @@ when the sun reaches it. Four tools on one map:
   in step with its size, so a 4,000 m range stands about 4% of the model's width: ×45 for the contiguous
   United States, ×80 for Africa. A stretch you set yourself, at any size, is never changed for you. The default is the 20 km around Mt Washington:
   120 × 120 × 17.6 mm at ×1.5. **Download KML** saves the outline for Google
-  Earth along with every setting (centre, size, width, detail, stretch, base, sea floor, shoreline, label and its text, corners, shape, turn, each track printed, as its own line with its level, each area of water, as its own polygons with its level, each bin, as a pin at its centre with its ring or grid, and each mark, as a point of its own with its marker, size, level and label)
+  Earth along with every setting (centre, size, width, detail, stretch, base, sea floor, shoreline, label and its text, corners, shape, turn, the borders and their levels and widths, each track printed, as its own line with its level, each area of water, as its own polygons with its level, each bin, as a pin at its centre with its ring or grid, and each mark, as a point of its own with its marker, size, level and label)
   and what came of them (tile zoom, metres per pixel, lowest and highest point,
   model height, scale, triangle count, STL file name). A KML from before the per-class levels opens with its roads raised as they were and its water all sunk its one depth. **Open KML** reads one
   back and builds the same STL again. **Download map image** saves the map
@@ -156,6 +156,7 @@ ES modules, which is why it needs the little server rather than file://.
 | Road times | OSRM public demo server, `table` service | fair use: a run is 4 to 11 calls of 300 points, 0.7 s apart, and is cached in the browser |
 | Place search | Open-Meteo geocoding | the same service Goldilocks uses |
 | Map click names | Nominatim reverse geocoding | one call per click |
+| Country and state lines | [Natural Earth](https://www.naturalearthdata.com) 5.1.2, 1:10m admin 0 and admin 1 lines | public domain; served with the page, 57 KB of country lines and 274 KB of state lines, each downloaded only when asked for |
 | Buildings, roads, lakes and rivers | OpenStreetMap through the Overpass API | one call each per print, kept for the session; © OpenStreetMap contributors, ODbL |
 
 - **Height** reads every DEM pixel within the radius at the most detailed zoom
@@ -259,6 +260,22 @@ ES modules, which is why it needs the little server rather than file://.
   shows only its expressways and Lake Shore Drive. Secondary roads are fetched
   and kept apart from the main ones, so asking for them never reads the main
   roads again.
+- **Borders.** Prints over 500 km across can have country borders, or countries
+  and states (provinces too), each kind with its own level (raised 0.6 and
+  0.4 mm at first) and width (1 and 0.6 mm, never under 0.4, one line of the
+  nozzle), printed as roads are. `node scripts/borders.mjs` makes the two files
+  in `src/` from Natural Earth: lines joined, run on over the antimeridian,
+  simplified to 0.5 km, and cut where they run over the sea or within 2 km of
+  the coast for more than 15 km. So the coast gets a line only from Shoreline,
+  and where a border follows a drawn shoreline for 4 mm or more it is left to
+  it. Borders through big lakes (the Great Lakes) stay; those over
+  water of your own are left out. Land below sea level keeps its borders,
+  as the heights can't tell the Jordan valley from the sea. A country's
+  states print only where there is room, by the map zoom Natural Earth gives
+  each country's: 4,800 km on 120 mm has the states of the US and Canada but
+  not Mexico's, and Africa at 8,200 km has none. The lines are Natural
+  Earth's own view, which is who holds the ground: disputed borders and lines
+  of control (Western Sahara, Kashmir, Crimea) print like any other.
 - **Tracks.** Every LineString and `gx:Track` (a GPS log's) in a KML
   placemark is one track, named as the placemark is; points come in as marks,
   polygons as water, and the file's heights are ignored. A track is 1.2 mm wide on the model at any scale,
@@ -318,7 +335,7 @@ ES modules, which is why it needs the little server rather than file://.
   stand, as a pixel of the tiles is up to 19 km (US) or 39 km (Africa) across
   on a 120 mm print. Dragging a rectangle's side keeps the middle of the
   opposite side where it is; its ends swing a little, as the print keeps its turn. Land below sea level is cut flat with the sea, as on any print.
-  `node scripts/continent.mjs` writes both continents' STLs to `output/`.
+  `node scripts/continent.mjs` writes both continents' STLs to `output/`, with borders if given `--borders=states` or `--borders=countries`.
 
 ## Layout
 
