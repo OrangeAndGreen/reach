@@ -1373,6 +1373,8 @@ export function printKml({ centre, set, model = null, stlFile = '', made = new D
     ...Object.keys(ROAD_CLASSES).map((cls) => [`${cls}Mm`, `${cap(cls)} roads from OpenStreetMap (mm up, negative sunk, 0 for none)`, set.roadMm?.[cls] ?? 0]),
     ...Object.entries(roadWidths(set.roadWidthMm)).map(([cls, mm]) => [`${cls}WidthMm`, `${cap(cls)} road width on the model (mm)`, mm]),
     ...Object.entries(WATER_KEYS).map(([kind, k]) => [k, `${WATER_KINDS[kind]} from OpenStreetMap (mm up, negative sunk, 0 for none)`, set.waterMm?.[kind] ?? 0]),
+    ...Object.entries(BORDER_KEYS).map(([kind, k]) => [`${k}Mm`, `${BORDER_KINDS[kind].name} from Natural Earth (mm up, negative sunk, 0 for none)`, set.borderMm?.[kind] ?? 0]),
+    ...Object.entries(borderWidths(set.borderWidthMm)).map(([kind, mm]) => [`${BORDER_KEYS[kind]}WidthMm`, `${BORDER_KINDS[kind].name}' width on the model (mm)`, mm]),
     ['tracks', 'Tracks of your own (each its own placemark, with its level in mm up, negative sunk)', set.tracks?.length ?? 0],
     ['waters', 'Water of your own (each its own placemark, with its level in mm up, negative sunk)', set.waters?.length ?? 0],
     ['bins', 'Bins cut into the top (each its own placemark, at its centre)', set.bins?.length ?? 0],
@@ -1447,6 +1449,12 @@ export function printKml({ centre, set, model = null, stlFile = '', made = new D
       derived.push(
         ...Object.keys(ROAD_CLASSES).map((cls) => [`${cls}Km`, `${cap(cls)} roads printed (km)`, +(r.km[cls] || 0).toFixed(1)]),
         ['roadSource', 'Road data', `OpenStreetMap contributors (ODbL), read ${r.readAt}`],
+      );
+    }
+    if (model.borders) {
+      derived.push(
+        ...Object.entries(BORDER_KEYS).map(([kind, k]) => [`${k}Km`, `${BORDER_KINDS[kind].name} printed (km)`, Math.round(model.borders.km[kind] || 0)]),
+        ['borderSource', 'Border data', BORDER_SOURCE],
       );
     }
     if (model.water) {
@@ -1531,6 +1539,8 @@ ${piecePlacemarks}${trackPlacemarks}${waterPlacemarks}${binPlacemarks}${markPlac
 export const PRINT_FORMAT = 'reach-print-1';
 /** Each kind of water's key in a print's KML. */
 const WATER_KEYS = { lakes: 'lakesMm', wide: 'wideRiversMm', narrow: 'narrowRiversMm' };
+/** Each kind of border's keys in a print's KML begin with this. */
+const BORDER_KEYS = { country: 'countryBorders', state: 'stateLines' };
 const cap = (w) => `${w[0].toUpperCase()}${w.slice(1)}`;
 
 const shapeName = (v) => {
@@ -1614,6 +1624,10 @@ export function parsePrintKml(text) {
       // files from before lakes and rivers have none, and from before a level for each kind have them all sunk one depth
       waterMm: Object.fromEntries(Object.entries(WATER_KEYS).map(([kind, k]) => [kind,
         values[k] != null ? num(k, -10, 10) : values.waterMm != null ? -num('waterMm', 0, 10) : 0])),
+      // files from before borders have none
+      borderMm: Object.fromEntries(Object.entries(BORDER_KEYS).map(([kind, k]) => [kind, values[`${k}Mm`] == null ? 0 : num(`${k}Mm`, -10, 10)])),
+      borderWidthMm: Object.fromEntries(Object.entries(BORDER_KEYS).map(([kind, k]) => [kind,
+        values[`${k}WidthMm`] == null ? BORDER_WIDTHS[kind] : num(`${k}WidthMm`, BORDER_WIDTH_MIN_MM, ROAD_WIDTH_MAX_MM)])),
       // files from before pieces are one piece
       cols: values.piecesAcross == null ? 1 : Math.round(num('piecesAcross', 1, PIECES_MAX)),
       rows: values.piecesDown == null ? 1 : Math.round(num('piecesDown', 1, PIECES_MAX)),
@@ -2333,16 +2347,18 @@ export function stampCeilMm({ highMm, raiseMm = 0, baseMm }) {
 
 /**
  * The most anything raised stands over the ground on a print with set's
- * settings (mm): raised road classes (when hasRoads), raised water kinds
+ * settings (mm): raised road classes (when hasRoads), raised borders (when
+ * hasBorders), raised water kinds
  * (when hasWater) and raised water of your own, tracks, marks and their
  * numbers, the shoreline ridge, and buildingMm, how far the tallest building
  * stands over the highest ground. The stamp is cut that much deeper.
  * Raised water stands its level over the lowest water near it (carveWater,
  * carveRivers), so never more than that over the highest ground.
  */
-export function stampRaiseMm(set, { hasRoads = false, hasWater = false, buildingMm = 0, numbered = false } = {}) {
+export function stampRaiseMm(set, { hasRoads = false, hasBorders = false, hasWater = false, buildingMm = 0, numbered = false } = {}) {
   const ups = [0, buildingMm];
   if (hasRoads) ups.push(...Object.values(set.roadMm || {}));
+  if (hasBorders) ups.push(...Object.values(set.borderMm || {}));
   if (hasWater) ups.push(...Object.values(set.waterMm || {}));
   for (const w of set.waters || []) ups.push(w.levelMm);
   for (const t of set.tracks || []) ups.push(t.levelMm);
@@ -4615,8 +4631,8 @@ function nearSide(line, frame) {
  * file is where its lines are, made by scripts/borders.mjs.
  */
 export const BORDER_KINDS = {
-  country: { name: 'Country borders', widthMm: 1.2, liftMm: 0.8, file: 'borders-countries.json' },
-  state: { name: 'State and province lines', widthMm: 0.8, liftMm: 0.4, file: 'borders-states.json' },
+  country: { name: 'Country borders', widthMm: 1, liftMm: 0.6, file: 'borders-countries.json' },
+  state: { name: 'State and province lines', widthMm: 0.6, liftMm: 0.4, file: 'borders-states.json' },
 };
 /** The Borders menu's choices, and the kinds each prints. */
 export const BORDER_CHOICES = { none: [], countries: ['country'], states: ['country', 'state'] };

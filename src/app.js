@@ -11,6 +11,8 @@ const OSRM = 'https://router.project-osrm.org/table/v1/driving/';
 const GEOCODE = 'https://geocoding-api.open-meteo.com/v1/search';
 const REVERSE = 'https://nominatim.openstreetmap.org/reverse';
 const OVERPASS = 'https://overpass-api.de/api/interpreter';
+// beside this file, and asked for by its version, so a deploy's code never reads the last one's lines
+const BORDERS = (file) => new URL(`${file}${new URL(import.meta.url).search}`, import.meta.url);
 const MAX_PLACES = 8;
 const BATCH = 299; // destinations per OSRM call, plus the start
 const SERIES = ['--s1', '--s2', '--s3', '--s4', '--s5', '--s6', '--s7', '--s8'];
@@ -885,6 +887,8 @@ function printSettings() {
     buildingDefaultM: Number($('print-default').value),
     roadMm: roadSetting(),
     roadWidthMm: roadWidthSetting(),
+    borderMm: borderSetting(),
+    borderWidthMm: core.borderWidths(Object.fromEntries(Object.keys(core.BORDER_KINDS).map((kind) => [kind, widthOf($(`print-border-${kind}-width`))]))),
     waterMm: $('print-water').value === 'osm' && Number($('print-side').value) <= core.WATER_MAX_KM ? levelsOf('water', core.WATER_KINDS) : core.NO_WATER,
     tracks: state.tracks.filter((t) => t.lines && t.levelMm).map(({ name, lines, levelMm }) => ({ name, lines, levelMm })),
     waters: state.tracks.filter((t) => t.rings && t.levelMm).map(({ name, rings, levelMm }) => ({ name, rings, levelMm })),
@@ -923,31 +927,41 @@ function roadWidthSetting() {
   return core.roadWidths(Object.fromEntries(Object.keys(core.ROAD_CLASSES).map((cls) => [cls, widthOf($(`print-road-${cls}-width`))])));
 }
 
-/** A road width input's mm on the model, or its last good value when what is typed isn't a number. */
-function widthOf(el) {
-  return core.parseRoadWidthMm(el.value) ?? Number(el.dataset.mm ?? core.ROAD_WIDTHS[el.id.split('-')[2]]);
+/** The borders menu and level inputs as { kind: mm }: none on a print too small for them. */
+function borderSetting() {
+  if (Number($('print-side').value) <= core.BORDERS_MIN_KM) return core.NO_BORDERS;
+  const level = levelsOf('border', core.BORDER_KINDS), kinds = core.BORDER_CHOICES[$('print-borders').value];
+  return Object.fromEntries(Object.entries(level).map(([kind, mm]) => [kind, kinds.includes(kind) ? mm : 0]));
 }
 
-/** Puts mm in a road width input, as the value it goes back to if what is typed next isn't a number. */
+/** Reads a width typed in: a border's own way for a border, a road's for a road. */
+const parseWidth = (el) => (el.classList.contains('border-width') ? core.parseBorderWidthMm : core.parseRoadWidthMm)(el.value);
+
+/** A road or border width input's mm on the model, or its last good value when what is typed isn't a number. */
+function widthOf(el) {
+  return parseWidth(el) ?? Number(el.dataset.mm ?? el.defaultValue);
+}
+
+/** Puts mm in a width input, as the value it goes back to if what is typed next isn't a number. */
 function setWidth(el, mm) {
   el.dataset.mm = String(mm);
   el.value = String(mm);
 }
 
 /**
- * Wires a road width input: on a change it is tidied to the mm it reads as,
- * held to 0.2 to 5 mm, or put back to its last good value, then onChange runs.
+ * Wires a road or border width input: on a change it is tidied to the mm it reads as,
+ * held to the narrowest and widest it can be, or put back to its last good value, then onChange runs.
  */
 function widthInput(el, onChange) {
   setWidth(el, widthOf(el));
   el.addEventListener('change', () => {
-    const mm = el.validity.badInput ? null : core.parseRoadWidthMm(el.value);
+    const mm = el.validity.badInput ? null : parseWidth(el);
     setWidth(el, mm ?? Number(el.dataset.mm));
     onChange();
   });
 }
 
-/** The level inputs of roads or water (prefix), as { class or kind: mm }. */
+/** The level inputs of roads, borders or water (prefix), as { class or kind: mm }. */
 function levelsOf(prefix, kinds) {
   return Object.fromEntries(Object.keys(kinds).map((k) => [k, levelOf($(`print-${prefix}-${k}`))]));
 }
@@ -1423,6 +1437,24 @@ async function osmArea(kind, bounds, onFetch) {
   };
 }
 
+const borderCache = new Map(); // kind → a promise of its lines, for the session
+/** The border lines of the kinds printed, as { kind: core.readBorders' lines }; onFetch is called before a download. */
+async function readBorderLines(kinds, onFetch) {
+  if (kinds.some((kind) => !borderCache.has(kind))) onFetch();
+  const lists = await Promise.all(kinds.map((kind) => {
+    if (!borderCache.has(kind)) {
+      const read = fetch(BORDERS(core.BORDER_KINDS[kind].file)).then(async (res) => {
+        if (!res.ok) throw new Error(`the site answered ${res.status}`);
+        return core.readBorders(await res.json());
+      });
+      borderCache.set(kind, read);
+      read.catch(() => borderCache.delete(kind)); // so the next build asks again
+    }
+    return borderCache.get(kind);
+  }));
+  return Object.fromEntries(kinds.map((kind, k) => [kind, lists[k]]));
+}
+
 /** The line under the Print tool that says how much is kept between visits. */
 async function showKept() {
   const [tiles, people, cells] = await Promise.all(['tiles', 'people', 'osm'].map(store.count));
@@ -1502,6 +1534,15 @@ async function buildModel() {
       if (replies.length) {
         roadReply = { osm: core.mergeElements(replies.map((r) => r.osm.elements)), readAt: replies.map((r) => r.readAt).sort()[0] };
       }
+    }
+    let borders = null;
+    if (core.anyLevel(set.borderMm)) {
+      try {
+        borders = await readBorderLines(Object.keys(core.BORDER_KINDS).filter((kind) => set.borderMm[kind]), () => status('print', 'Fetching the borders…'));
+      } catch (err) {
+        missed += ` Couldn't fetch the borders (${err.message}), so the print has none.`;
+      }
+      if (run !== modelRun) return;
     }
     let waterReply = null;
     if (core.anyLevel(set.waterMm)) {
@@ -1585,7 +1626,7 @@ async function buildModel() {
         for (const b of placed?.buildings || []) buildingMm = Math.max(buildingMm, s.toMm(b.groundM) + b.heightM * s.mmPerMetre * set.exaggeration - s.toMm(s.highM));
       }
       const numbered = core.markNumbers(set.marks).some((v) => v != null);
-      ceilMm = core.stampCeilMm({ highMm, baseMm: builtSet.baseMm, raiseMm: core.stampRaiseMm(set, { hasRoads: Boolean(roadReply), hasWater: Boolean(waterReply), buildingMm, numbered }) });
+      ceilMm = core.stampCeilMm({ highMm, baseMm: builtSet.baseMm, raiseMm: core.stampRaiseMm(set, { hasRoads: Boolean(roadReply), hasBorders: Boolean(borders), hasWater: Boolean(waterReply), buildingMm, numbered }) });
     }
     const pieces = read.map(({ piece, heights, placed, buildings }) => {
       const scaled = core.printHeights(heights, { ...builtSet, lowM }, cut?.used);
@@ -1633,6 +1674,16 @@ async function buildModel() {
         scaled.mm = sunk.mm;
         roadMask = sunk.mask;
       }
+      // Borders leave the heights out of it: land below sea level (the Jordan valley, the Caspian's shore) has borders too.
+      let borderWays = null, borderMask = null;
+      if (borders) {
+        borderWays = core.borderLines(borders, { frame: piece.frame, widthMm: set.widthMm, mmPerMetre: scaled.mmPerMetre, levels: set.borderMm, widths: set.borderWidthMm,
+          pieces: outline?.pieces, n, shore, water: water?.areas });
+        if (binClear.length) borderWays = core.linesClearOf(borderWays, binClear, core.BORDER_WIDTH_MIN_MM);
+        const sunk = core.carveRoads(scaled.mm, borderWays, n, { ...pieceSet, ...scaled });
+        scaled.mm = sunk.mm;
+        borderMask = sunk.mask;
+      }
       let trackWays = null, trackMask = null;
       if (set.tracks.length) {
         trackWays = core.trackLines(set.tracks, { frame: piece.frame, widthMm: set.widthMm, pieces: outline?.pieces });
@@ -1663,6 +1714,11 @@ async function buildModel() {
           const cutIn = core.carveRoads(base, ways, n, { ...pieceSet, ...scaled, levels: core.raisedAsSunk(set.roadMm), widths: set.roadWidthMm, heights });
           cuts.push(cutIn.mm);
           roadMask = or(roadMask, cutIn.mask);
+        }
+        if (borderWays) {
+          const cutIn = core.carveRoads(base, borderWays.map((w) => ({ ...w, levelMm: Math.min(0, -w.levelMm) })), n, { ...pieceSet, ...scaled });
+          cuts.push(cutIn.mm);
+          borderMask = or(borderMask, cutIn.mask);
         }
         if (trackWays) {
           const cutIn = core.carveRoads(base, trackWays.map((w) => ({ ...w, levelMm: w.levelMm > 0 ? -w.levelMm : 0 })), n, { ...pieceSet, ...scaled, heights });
@@ -1696,7 +1752,15 @@ async function buildModel() {
         for (const { cls, line } of ways) km[cls] = (km[cls] || 0) + core.lineLength(line) / scaled.mmPerMetre / 1000;
         roads = { count: ways.length, km, triangles: roadTris.length / 3, mask: roadMask, readAt: roadReply.readAt };
       }
-      // written last, after the roads, so the preview finds them at the end
+      let border = null;
+      if (borderWays) {
+        const borderTris = set.invert ? [] : core.roadTriangles(borderWays, scaled.mm, n, { ...pieceSet, ...scaled });
+        for (const p of borderTris) extra.push(p);
+        const km = {};
+        for (const { kind, line } of borderWays) km[kind] = (km[kind] || 0) + core.lineLength(line) / scaled.mmPerMetre / 1000;
+        border = { km, triangles: borderTris.length / 3, mask: borderMask };
+      }
+      // written last, after the roads and borders, so the preview finds them at the end
       let tracks = null;
       if (trackWays) {
         const trackTris = set.invert ? [] : core.roadTriangles(trackWays, scaled.mm, n, { ...pieceSet, ...scaled, water: water?.sunk });
@@ -1743,13 +1807,14 @@ async function buildModel() {
         left: marks.fit.left.map((l) => ({ id: set.marks[l.index].id, why: l.why })),
         holeNumberWhy: marks.holeNumberWhy, keyed: marks.keyLines.length, triangles: marks.triangles, mask: marks.mask,
       };
-      return { name: piece.name, col: piece.col, row: piece.row, corners: piece.corners, stl, top, outline, scaled, set: pieceSet, ceilMm, buildings, roads, water, tracks, shore, label, balance, bins: binned, marks: marked };
+      return { name: piece.name, col: piece.col, row: piece.row, corners: piece.corners, stl, top, outline, scaled, set: pieceSet, ceilMm, buildings, roads, borders: border, water, tracks, shore, label, balance, bins: binned, marks: marked };
     });
     state.model = {
       set, centre, plan, pieces, zoom: z, pixel, seaZoom, seaPixel: seaZoom == null ? null : core.printPixelMetres(centre, seaZoom, frames),
       lowM, highM: Math.max(...pieces.map((p) => p.scaled.highM)), reliefMm: Math.max(...pieces.map((p) => p.scaled.reliefMm)),
       buildings: sumBuildings(pieces),
       roads: sumRoads(pieces),
+      borders: sumBorders(pieces),
       water: sumWater(pieces),
       tracks: sumTracks(pieces),
       bins: sumBins(pieces, set),
@@ -1817,6 +1882,13 @@ function sumRoads(pieces) {
   const km = {};
   for (const r of all) for (const [cls, v] of Object.entries(r.km)) km[cls] = (km[cls] || 0) + v;
   return { count: all.reduce((s, r) => s + r.count, 0), km, triangles: all.reduce((s, r) => s + r.triangles, 0), readAt: all[0].readAt };
+}
+
+/** The borders of every piece together, or null without them. */
+function sumBorders(pieces) {
+  const all = pieces.map((p) => p.borders).filter(Boolean);
+  if (!all.length) return null;
+  return { km: Object.fromEntries(Object.keys(core.BORDER_KINDS).map((kind) => [kind, all.reduce((s, b) => s + (b.km[kind] || 0), 0)])) };
 }
 
 /** The lakes and rivers of every piece together, and each area of water of your own, or null without any. */
@@ -1927,6 +1999,7 @@ function sideChanged() {
   drawPrintSquare(true);
   showBuildingControls();
   showRoadControls();
+  showBorderControls();
   showWaterControls();
   buildModel();
 }
@@ -2008,7 +2081,7 @@ function stampText(m) {
   const out = [set.bins.length && 'bins', set.marks.some(core.isHole) && 'hole marks'].filter(Boolean);
   return `Heights inverted and mirrored left to right, so pressed face down into snow or sand it leaves the ground the right way round, the print's top still at the top; `
     + `${thin.toFixed(1)} mm at its thinnest, under the highest ground. The flat back is the side to hold or glue a handle to${m.pieces[0].label ? ', and the label reads from it' : ''}. `
-    + `Raised roads, tracks, marks, numbers and buildings are cut in as grooves and pits, so they stand up in the impression.`
+    + `Raised roads, borders, tracks, marks, numbers and buildings are cut in as grooves and pits, so they stand up in the impression.`
     + (out.length ? ` A stamp leaves out ${out.join(' and ')}.` : '')
     + (core.stampCrossesWater(set, { hasRoads: Boolean(m.roads), hasWater: Boolean(m.water?.readAt) }) ? ' Where a raised road or track crosses sunk water it is a plain groove, not an open span.' : '');
 }
@@ -2165,6 +2238,25 @@ function showRoadControls() {
 }
 $('print-roads').addEventListener('change', () => { showRoadControls(); buildModel(); });
 showRoadControls();
+// Each kind of border takes its level and its width in mm on the model, as a road class does.
+for (const el of document.querySelectorAll('#print-border-levels input.level')) levelInput(el, () => { showBorderControls(); buildModel(); });
+for (const el of document.querySelectorAll('#print-border-levels input.border-width')) widthInput(el, () => { showBorderControls(); buildModel(); });
+function showBorderControls() {
+  const fits = Number($('print-side').value) > core.BORDERS_MIN_KM;
+  const kinds = core.BORDER_CHOICES[$('print-borders').value], level = borderSetting();
+  $('print-border-levels').hidden = !kinds.length || !fits;
+  for (const kind of Object.keys(core.BORDER_KINDS)) for (const el of document.querySelectorAll(`#print-border-levels .${kind}`)) el.hidden = !kinds.includes(kind);
+  $('print-borders-hint').hidden = !kinds.length;
+  const raised = Object.values(level).some((v) => v > 0), sunk = Object.values(level).some((v) => v < 0);
+  $('print-borders-hint').textContent = !fits
+    ? `Borders need a print of more than ${core.BORDERS_MIN_KM} km across, so this one has none.`
+    : !raised && !sunk ? 'Every kind is at 0, so the print has no borders. A positive level in mm raises a kind, a negative one sinks it.'
+    : [`Each level is in mm: positive raises, negative sinks, 0 leaves the kind out. Widths are on the model, ${core.BORDER_WIDTH_MIN_MM} to ${core.ROAD_WIDTH_MAX_MM} mm, as a line thinner than the nozzle doesn't print.`,
+      'The lines are Natural Earth\'s, which draws who holds the ground, disputed borders included. The coast is no border, and gets a line only from Shoreline.',
+      kinds.includes('state') && 'A country\'s states are left out where they would lie too close together: a wider model or a smaller area brings in more.'].filter(Boolean).join(' ');
+}
+$('print-borders').addEventListener('change', () => { showBorderControls(); buildModel(); });
+showBorderControls();
 function showWaterControls() {
   const fits = Number($('print-side').value) <= core.WATER_MAX_KM;
   const wanted = $('print-water').value === 'osm';
@@ -2245,6 +2337,7 @@ $('print-track-fit').addEventListener('click', () => {
   $('print-side-hint').hidden = true;
   showBuildingControls();
   showRoadControls();
+  showBorderControls();
   showWaterControls();
   movePrint(fit.centre, true);
   const hint = $('print-fit-hint');
@@ -2741,7 +2834,7 @@ function previewGeometry(m) {
   const step = w + PREVIEW_GAP_MM;
   const parts = m.pieces.map((p) => {
     const q = lite >= n ? p : {
-      ...p, top: 2 * (lite - 1) ** 2, set: { ...p.set, cells: lite }, shore: null, water: null, label: null, buildings: null, roads: null,
+      ...p, top: 2 * (lite - 1) ** 2, set: { ...p.set, cells: lite }, shore: null, water: null, label: null, buildings: null, roads: null, borders: null,
       stl: asPrinted(core.terrainStl(core.resampleGrid(p.scaled.mm, n, lite), lite, w, [], null, p.set.cornerMm, p.corners)),
     };
     // a stamp set lies face up mirrored, so its first column is on the right
@@ -2776,15 +2869,16 @@ function pieceGeometry(m) {
   }
   // The sea floor in blue: top-surface vertices below sea level (the top comes first in the STL).
   // The shoreline line dark, lakes and rivers blue like the sea, sunk roads dark grey, sunk tracks in their colour, buildings in grey,
-  // then raised roads darker, and raised tracks, written last, in their colour.
+  // then raised roads darker, borders darker still, and raised tracks, written last, in their colour.
   const colours = new Float32Array(count * 9);
   const binned = new THREE.Color(core.BIN_COLOUR);
-  const land = new THREE.Color(0xc9b79c), sea = new THREE.Color(0x6f9bc7), built = new THREE.Color(0x9a9da3), groove = new THREE.Color(0x4a3f33), road = new THREE.Color(0x55595f), trail = new THREE.Color(core.TRACK_COLOUR);
+  const land = new THREE.Color(0xc9b79c), sea = new THREE.Color(0x6f9bc7), built = new THREE.Color(0x9a9da3), groove = new THREE.Color(0x4a3f33), road = new THREE.Color(0x55595f), frontier = new THREE.Color(0x2f3338), trail = new THREE.Color(core.TRACK_COLOUR);
   const n = m.set.cells, step = m.set.widthMm / (n - 1);
   const topVertices = m.top * 3;
   const firstMark = (count - (m.marks?.triangles || 0)) * 3;
   const firstTrack = firstMark - (m.tracks?.triangles || 0) * 3;
-  const firstRoad = firstTrack - (m.roads?.triangles || 0) * 3;
+  const firstBorder = firstTrack - (m.borders?.triangles || 0) * 3;
+  const firstRoad = firstBorder - (m.roads?.triangles || 0) * 3;
   const firstBuilt = firstRoad - (m.buildings?.triangles || 0) * 3;
   const firstBin = firstBuilt - (m.bins?.triangles || 0) * 3;
   // a stamp's STL is mirrored left to right, its grid and masks not
@@ -2796,6 +2890,7 @@ function pieceGeometry(m) {
   const onShore = (v) => m.shore[gridIndex(v)];
   const onWater = (v) => m.water.mask[gridIndex(v)];
   const onRoad = (v) => m.roads.mask[gridIndex(v)];
+  const onBorder = (v) => m.borders.mask[gridIndex(v)];
   const onTrack = (v) => m.tracks.mask[gridIndex(v)];
   const onMark = (v) => m.marks.mask[gridIndex(v)];
   const marked = new THREE.Color(core.MARK_COLOR);
@@ -2803,10 +2898,11 @@ function pieceGeometry(m) {
   const depth = m.label?.depthMm;
   const inPocket = (t) => depth && [0, 1, 2].every((k) => pos[(t * 3 + k) * 3 + 2] <= depth + 1e-4) && [0, 1, 2].some((k) => pos[(t * 3 + k) * 3 + 2] > 1e-4);
   for (let v = 0; v < count * 3; v++) {
-    const c = v >= firstMark ? marked : v >= firstTrack ? trail : v >= firstRoad ? road : v >= firstBuilt ? built : v >= firstBin ? binned
+    const c = v >= firstMark ? marked : v >= firstTrack ? trail : v >= firstBorder ? frontier : v >= firstRoad ? road : v >= firstBuilt ? built : v >= firstBin ? binned
       : (m.shore && v < topVertices && onShore(v)) || (v >= topVertices && inPocket(Math.floor(v / 3))) ? groove
       : m.marks?.mask && v < topVertices && onMark(v) ? marked
       : m.tracks?.mask && v < topVertices && onTrack(v) ? trail
+      : m.borders?.mask && v < topVertices && onBorder(v) ? frontier
       : m.roads?.mask && v < topVertices && onRoad(v) ? road
       : (v < topVertices && underSea(pos[v * 3 + 2])) || (m.water && v < topVertices && onWater(v)) ? sea : land;
     colours[v * 3] = c.r; colours[v * 3 + 1] = c.g; colours[v * 3 + 2] = c.b;
@@ -2848,6 +2944,7 @@ function renderPrintTable() {
     ...(first.balance ? [['Balance notch', `${split ? `On ${first.name}: ` : ''}${balanceText(first.balance, set, first.outline)}`]] : []),
     ...(m.buildings ? [['Buildings', buildingsText(m)]] : []),
     ...(m.roads ? [['Roads', roadsText(m)]] : []),
+    ...(m.borders ? [['Borders', bordersText(m)]] : []),
     ...(m.water ? [[m.water.readAt ? 'Lakes and rivers' : 'Water', waterText(m)]] : []),
     ...(m.tracks ? [['Tracks', tracksText(m)]] : []),
     ...(m.bins ? [['Bins', binsText(m)]] : []),
@@ -2945,6 +3042,14 @@ function roadsText({ roads: r, set }) {
     .map((cls) => `${cls} ${length(r.km[cls])}, ${widths[cls]} mm wide, ${levelText(set.roadMm[cls]).toLowerCase()}`).join('; ');
 }
 
+function bordersText({ borders: b, set }) {
+  const length = (km) => `${Math.round(state.units === 'imperial' ? km / 1.609344 : km).toLocaleString('en-US')} ${state.units === 'imperial' ? 'mi' : 'km'}`;
+  const widths = core.borderWidths(set.borderWidthMm);
+  return Object.entries(core.BORDER_KINDS).filter(([kind]) => set.borderMm[kind]).map(([kind, { name }]) => (b.km[kind]
+    ? `${name} ${length(b.km[kind])}, ${widths[kind]} mm wide, ${levelText(set.borderMm[kind]).toLowerCase()}`
+    : kind === 'state' ? 'No state or province lines here, or too close together to print at this size' : 'No country borders here')).join('; ');
+}
+
 function waterText(m) {
   const { lakesKm2, wideKm2, riverKm, ownKm2 } = m.water, level = m.set.waterMm;
   const area = (km2) => (state.units === 'imperial' ? `${(km2 / 2.589988).toFixed(2)} sq mi` : `${km2.toFixed(2)} km²`);
@@ -3020,7 +3125,7 @@ $('print-kml').addEventListener('click', () => {
     centre: m.centre,
     set: m.set,
     // a set's label differs piece to piece, so only a print in one piece keeps it
-    model: { zoom: m.zoom, pixelM: m.pixel, seaZoom: m.seaZoom, seaPixelM: m.seaPixel, lowM: m.lowM, highM: m.highM, people: m.people, reliefMm: m.reliefMm, binRaiseMm: m.binRaiseMm, triangles, buildings: m.buildings, roads: m.roads, water: m.water?.readAt && { lakesKm2: m.water.lakesKm2, wideKm2: m.water.wideKm2, riverKm: m.water.riverKm, readAt: m.water.readAt }, label: m.pieces.length === 1 ? m.pieces[0].label : null, balance: m.pieces.length === 1 ? m.pieces[0].balance : null },
+    model: { zoom: m.zoom, pixelM: m.pixel, seaZoom: m.seaZoom, seaPixelM: m.seaPixel, lowM: m.lowM, highM: m.highM, people: m.people, reliefMm: m.reliefMm, binRaiseMm: m.binRaiseMm, triangles, buildings: m.buildings, roads: m.roads, borders: m.borders, water: m.water?.readAt && { lakesKm2: m.water.lakesKm2, wideKm2: m.water.wideKm2, riverKm: m.water.riverKm, readAt: m.water.readAt }, label: m.pieces.length === 1 ? m.pieces[0].label : null, balance: m.pieces.length === 1 ? m.pieces[0].balance : null },
     stlFile: stlFileName(m),
   });
   download(printFileName(m, 'kml'), kml, 'application/vnd.google-earth.kml+xml');
@@ -3195,6 +3300,11 @@ $('print-file').addEventListener('change', async () => {
   if (core.anyLevel(set.roadMm)) for (const [cls, mm] of Object.entries(set.roadMm)) if (mm || cls !== 'secondary') setLevel($(`print-road-${cls}`), mm);
   for (const [cls, mm] of Object.entries(core.roadWidths(set.roadWidthMm))) setWidth($(`print-road-${cls}-width`), mm);
   showRoadControls();
+  $('print-borders').value = set.borderMm.state ? 'states' : set.borderMm.country ? 'countries' : 'none';
+  // a kind the file leaves out keeps its input at its default, unless the menu's choice prints it
+  for (const [kind, mm] of Object.entries(set.borderMm)) if (mm || core.BORDER_CHOICES[$('print-borders').value].includes(kind)) setLevel($(`print-border-${kind}`), mm);
+  for (const [kind, mm] of Object.entries(core.borderWidths(set.borderWidthMm))) setWidth($(`print-border-${kind}-width`), mm);
+  showBorderControls();
   $('print-water').value = core.anyLevel(set.waterMm) ? 'osm' : 'none';
   if (core.anyLevel(set.waterMm)) for (const [kind, mm] of Object.entries(set.waterMm)) setLevel($(`print-water-${kind}`), mm);
   showWaterControls();
@@ -3243,6 +3353,7 @@ $('print-candidate').addEventListener('change', () => {
   $('print-buildings').value = c.buildings ? 'osm' : 'none';
   showBuildingControls();
   showRoadControls();
+  showBorderControls();
   showWaterControls();
   if (c.exaggeration != null) {
     setStretch(c.exaggeration);

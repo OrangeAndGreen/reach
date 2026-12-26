@@ -1,6 +1,6 @@
 // Writes a print candidate's STL as the Print tab makes it at its first settings (120 mm, Standard
 // detail, 3 mm base, 5 mm corners, cut at sea level): node scripts/continent.mjs [africa unitedstates ...]
-// With no names, every continent. The elevation tiles are the app's own, at most six at a time,
+// With no names, every continent. --borders=countries or --borders=states adds the borders as that choice does. The elevation tiles are the app's own, at most six at a time,
 // kept in output/tiles so a second run fetches none.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { inflateSync } from 'node:zlib';
@@ -8,7 +8,12 @@ import * as core from '../src/core.js';
 
 const TILES = 'output/tiles';
 const FETCHES = 6;
-const names = process.argv.length > 2 ? process.argv.slice(2)
+const args = process.argv.slice(2), choice = args.find((a) => a.startsWith('--borders='))?.split('=')[1] ?? 'none';
+const kinds = core.BORDER_CHOICES[choice];
+if (!kinds) throw new Error(`--borders is one of ${Object.keys(core.BORDER_CHOICES).join(', ')}`);
+const borders = Object.fromEntries(kinds.map((kind) => [kind, core.readBorders(JSON.parse(readFileSync(new URL(`../src/${core.BORDER_KINDS[kind].file}`, import.meta.url), 'utf8')))]));
+const asked = args.filter((a) => !a.startsWith('--'));
+const names = asked.length ? asked
   : Object.keys(core.PRINT_CANDIDATES).filter((k) => core.PRINT_CANDIDATES[k].kind === 'continent');
 let fetched = 0;
 
@@ -70,12 +75,16 @@ for (const name of names) {
   const read = performance.now();
   const at = core.pixelSampler(tiles, z);
   const scaled = core.printHeights(Array.from(pixels.xs, (x, k) => at(x, pixels.ys[k])), set);
-  const stl = core.terrainStl(scaled.mm, n, widthMm, [], null, 5);
-  const file = `output/reach-${name}-${sideKm}km.stl`;
+  const lines = core.borderLines(borders, { frame, widthMm, mmPerMetre: scaled.mmPerMetre });
+  const solids = core.roadTriangles(lines, scaled.mm, n, { ...set, ...scaled });
+  const stl = core.terrainStl(scaled.mm, n, widthMm, solids, null, 5);
+  const file = `output/reach-${name}-${sideKm}km${kinds.length ? `-${choice}` : ''}.stl`;
   writeFileSync(file, new Uint8Array(stl));
   const done = performance.now();
   console.log(`${file}: ${candidate.name}, ${sideKm} km on ${widthMm} mm, stretch x${set.exaggeration}`);
   console.log(`  ${list.length} tiles at zoom ${z} (${fetched - before} fetched), up to ${Math.round(core.printPixelMetres(centre, z, [frame]) / 1000)} km a pixel, ${n} x ${n} grid ${(sideKm / (n - 1)).toFixed(0)} km a step`);
   console.log(`  ${Math.round(scaled.lowM)} to ${Math.round(scaled.highM)} m, ${scaled.reliefMm.toFixed(1)} mm of relief over a ${set.baseMm} mm base; suggested for this ground x${core.suggestStretch(scaled.highM - Math.max(scaled.lowM, 0), sideKm)}`);
+  for (const kind of kinds) console.log(`  ${core.BORDER_KINDS[kind].name}: ${Math.round(lines.filter((l) => l.kind === kind).reduce((s, l) => s + core.lineLength(l.line), 0) / scaled.mmPerMetre / 1000).toLocaleString('en-US')} km`);
+  if (!core.isClosed(core.readStl(stl).flatMap((t) => t.v))) throw new Error(`${file} is not watertight`);
   console.log(`  ${new DataView(stl).getUint32(80, true).toLocaleString('en-US')} triangles, ${(stl.byteLength / 1048576).toFixed(1)} MB; tiles ${((read - start) / 1000).toFixed(1)} s, model ${((done - read) / 1000).toFixed(1)} s`);
 }
