@@ -4069,7 +4069,8 @@ export function clipLine(line, clip) {
       else if (sq < 0) t1 = Math.min(t1, sp / (sp - sq));
     }
     if (t0 > t1) { run = null; continue; }
-    const at = (t) => (t === 1 ? q.slice() : p.map((v, i) => v + t * (q[i] - v)));
+    // a planned road's points (x, y and more) come through exactly, so what shares one is still found
+    const at = (t) => (t === 1 && q.length > 2 ? q.slice() : p.map((v, i) => v + t * (q[i] - v)));
     if (!run || t0 > 0) { run = [at(t0)]; runs.push(run); }
     run.push(at(t1));
     if (t1 < 1) run = null;
