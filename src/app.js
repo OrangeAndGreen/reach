@@ -887,6 +887,7 @@ function printSettings() {
     buildingDefaultM: Number($('print-default').value),
     roadMm: roadSetting(),
     roadWidthMm: roadWidthSetting(),
+    landBridges: $('print-land-bridges').value === 'on',
     borderMm: borderSetting(),
     borderWidthMm: core.borderWidths(Object.fromEntries(Object.keys(core.BORDER_KINDS).map((kind) => [kind, widthOf($(`print-border-${kind}-width`))]))),
     waterMm: $('print-water').value === 'osm' && Number($('print-side').value) <= core.WATER_MAX_KM ? levelsOf('water', core.WATER_KINDS) : core.NO_WATER,
@@ -1667,7 +1668,7 @@ async function buildModel() {
       }
       let ways = null, roadMask = null;
       if (roadReply) {
-        ways = core.roadLines(roadReply.osm, piece.frame.bounds, set.widthMm, { frame: piece.frame, pieces: outline?.pieces, widths: set.roadWidthMm })
+        ways = core.roadLines(roadReply.osm, piece.frame.bounds, set.widthMm, { frame: piece.frame, pieces: outline?.pieces, widths: set.roadWidthMm, bridges: set.landBridges })
           .filter(({ cls }) => set.roadMm[cls]);
         if (binClear.length) ways = core.linesClearOf(ways, binClear, 1);
         const sunk = core.carveRoads(scaled.mm, ways, n, { ...pieceSet, ...scaled, levels: set.roadMm, widths: set.roadWidthMm, skip: water?.areas, heights });
@@ -2222,6 +2223,7 @@ function showRoadControls() {
   $('print-road-widths').hidden = !wanted || !fits;
   $('print-road-secondary-field').hidden = !secondaryWanted || !secondaryFits;
   $('print-road-secondary-width-field').hidden = !secondaryWanted || !secondaryFits;
+  $('print-land-bridges-row').hidden = !wanted || !fits;
   $('print-roads-hint').hidden = !wanted;
   const raised = Object.values(level).some((v) => v > 0), sunk = Object.values(level).some((v) => v < 0);
   const widths = secondaryWanted && secondaryFits
@@ -2233,10 +2235,11 @@ function showRoadControls() {
     : [`Each level is in mm: positive raises, negative sinks, 0 leaves the class out. ${widths} (each width ${core.ROAD_WIDTH_MIN_MM} to ${core.ROAD_WIDTH_MAX_MM} mm, wider on a print small enough for the real road to be), each class at its own level over or under the ground along it, smoothed so it reads as graded.`,
       secondaryWanted && !secondaryFits && `Secondary roads need a print of ${core.SECONDARY_ROADS_MAX_KM} km or less across, so this one has the main roads alone.`,
       raised && 'A raised road is its own solid standing on the ground.',
+      raised && $('print-land-bridges').value === 'on' && `A bridge in OpenStreetMap is a level deck, over any road it crosses, and open underneath where it clears the ground by ${core.BRIDGE_CLEAR_MM} mm.`,
       sunk && 'A sunk road is a groove cut into the ground, which leaves the water it crosses alone.',
       'Tunnels and ramps are left out.'].filter(Boolean).join(' ');
 }
-$('print-roads').addEventListener('change', () => { showRoadControls(); buildModel(); });
+for (const id of ['print-roads', 'print-land-bridges']) $(id).addEventListener('change', () => { showRoadControls(); buildModel(); });
 showRoadControls();
 // Each kind of border takes its level and its width in mm on the model, as a road class does.
 for (const el of document.querySelectorAll('#print-border-levels input.level')) levelInput(el, () => { showBorderControls(); buildModel(); });
@@ -3299,6 +3302,8 @@ $('print-file').addEventListener('change', async () => {
   // a file without secondary roads leaves their input at its default, ready for when they're asked for
   if (core.anyLevel(set.roadMm)) for (const [cls, mm] of Object.entries(set.roadMm)) if (mm || cls !== 'secondary') setLevel($(`print-road-${cls}`), mm);
   for (const [cls, mm] of Object.entries(core.roadWidths(set.roadWidthMm))) setWidth($(`print-road-${cls}-width`), mm);
+  // a file without roads leaves the menu as it is, ready for when they're asked for
+  if (core.anyLevel(set.roadMm)) $('print-land-bridges').value = set.landBridges ? 'on' : 'off';
   showRoadControls();
   $('print-borders').value = set.borderMm.state ? 'states' : set.borderMm.country ? 'countries' : 'none';
   // a kind the file leaves out keeps its input at its default, unless the menu's choice prints it
