@@ -270,7 +270,8 @@ ES modules, which is why it needs the little server rather than file://.
   0.5 km). The lesser ones are left out where they would lie too close, by the
   map zoom Natural Earth gives each: 4,800 km on 120 mm has the long interstates
   but few beltways. A country it maps few expressways in (much of Mexico, most
-  of Africa) prints with gaps or none.
+  of Africa) prints with gaps or none. Sunk, they are cut into land below sea
+  level too, as borders are; OpenStreetMap's roads leave it alone.
 - **Bridges over land.** With Level decks picked, ways tagged `bridge`
   (anything but `no`) of a raised class run straight from one end of the
   bridge to the other, through changes of road class; where bridges fork, the

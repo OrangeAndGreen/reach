@@ -1370,7 +1370,7 @@ export function printKml({ centre, set, model = null, stlFile = '', made = new D
     ['bearingDeg', 'Top of the model faces (degrees clockwise from north)', set.bearing ?? 0],
     ['buildings', 'Buildings from OpenStreetMap (1 yes, 0 no)', set.buildings ? 1 : 0],
     ['buildingDefaultM', 'Building height where OSM has none (m)', set.buildingDefaultM ?? DEFAULT_BUILDING_M],
-    ...Object.keys(ROAD_CLASSES).map((cls) => [`${cls}Mm`, `${cap(cls)} roads from ${roadsAt(set.sideKm).far ? 'Natural Earth' : 'OpenStreetMap'} (mm up, negative sunk, 0 for none)`, set.roadMm?.[cls] ?? 0]),
+    ...Object.keys(ROAD_CLASSES).map((cls) => [`${cls}Mm`, `${cap(cls)} roads from ${cls === 'motorway' && roadsAt(set.sideKm).far ? 'Natural Earth' : 'OpenStreetMap'} (mm up, negative sunk, 0 for none)`, set.roadMm?.[cls] ?? 0]),
     ...Object.entries(roadWidths(set.roadWidthMm)).map(([cls, mm]) => [`${cls}WidthMm`, `${cap(cls)} road width on the model (mm)`, mm]),
     ['landBridges', 'Bridges over land as level decks, from OpenStreetMap (1 yes, 0 no)', set.landBridges ? 1 : 0],
     ...Object.entries(WATER_KEYS).map(([kind, k]) => [k, `${WATER_KINDS[kind]} from OpenStreetMap (mm up, negative sunk, 0 for none)`, set.waterMm?.[kind] ?? 0]),
@@ -3977,6 +3977,50 @@ export function roadsAt(sideKm) {
   return { far, classes: far ? ['motorway'] : Object.keys(ROAD_CLASSES).filter((cls) => sideKm <= ROAD_MAX_KM[cls]) };
 }
 
+/**
+ * A print's roads from the Print tab's inputs: mode, the Roads menu's choice
+ * (none, osm or secondary), and levels and widths, each { class: mm } with far
+ * for Natural Earth's motorways. Returns { roadMm, roadWidthMm } by class, with
+ * 0 for a class not asked for or too much for a print sideKm across.
+ */
+export function roadSettings(sideKm, mode, levels, widths) {
+  const { far, classes } = roadsAt(sideKm), from = (cls) => (far && cls === 'motorway' ? 'far' : cls);
+  const on = (cls) => mode !== 'none' && classes.includes(cls) && (cls !== 'secondary' || mode === 'secondary');
+  const each = (value) => Object.fromEntries(Object.keys(ROAD_CLASSES).map((cls) => [cls, value(cls)]));
+  return { roadMm: each((cls) => (on(cls) ? levels[from(cls)] : 0)), roadWidthMm: roadWidths(each((cls) => widths[from(cls)])) };
+}
+
+/**
+ * What a saved print's roads put in those inputs: { mode, levels, widths,
+ * landBridges }, holding only what is to change (landBridges null to leave it).
+ * A file without roads changes the menu, and the widths it has. One too big
+ * for a class puts that class back at its default, for when the print is made smaller.
+ */
+export function roadInputs({ sideKm, roadMm, roadWidthMm, landBridges }) {
+  const { far, classes } = roadsAt(sideKm), any = anyLevel(roadMm), big = sideKm > ROAD_MAX_KM.primary;
+  const levels = {}, widths = {}, mm = roadWidths(roadWidthMm);
+  for (const cls of Object.keys(ROAD_CLASSES)) {
+    const to = far && cls === 'motorway' ? 'far' : cls;
+    if (any && classes.includes(cls) && (roadMm[cls] || cls !== 'secondary')) levels[to] = roadMm[cls];
+    else if (any && big) levels[cls] = ROAD_LEVELS[cls];
+    // a far print's file without roads has a motorway width nobody chose for it
+    if (!far || any) widths[to] = mm[cls];
+  }
+  if (far && any) Object.assign(levels, { motorway: ROAD_LEVELS.motorway }), Object.assign(widths, { motorway: ROAD_WIDTHS.motorway });
+  return { mode: !any ? 'none' : roadMm.secondary ? 'secondary' : 'osm', levels, widths, landBridges: any ? !big && Boolean(landBridges) : null };
+}
+
+/** The classes in each kind of saved road cell: the main roads and secondary ones apart, and highways for prints too big for primary roads. */
+export const ROAD_CELLS = { roads: MAIN_ROADS, highways: ['motorway', 'trunk'], secondary: ['secondary'] };
+
+/** The kinds of road cell a print sideKm across reads for its levels: none for one whose motorways are Natural Earth's. */
+export function roadCells(sideKm, roadMm) {
+  const { far, classes } = roadsAt(sideKm);
+  if (far) return [];
+  const main = classes.includes('primary') ? 'roads' : 'highways';
+  return [main, 'secondary'].filter((kind) => ROAD_CELLS[kind].some((cls) => roadMm[cls]));
+}
+
 /** How far a road may move (mm on the model) when its bends are simplified: past the primary roads' cap, where OpenStreetMap's points lie far closer than a print can show. */
 export const roadSimplifyMm = (sideKm) => (sideKm > ROAD_MAX_KM.primary ? 0.1 : 0);
 /** A road's top follows the ground averaged over this far either way along it (mm on the model), so it reads as graded. */
@@ -4152,11 +4196,12 @@ export function roadLines(osm, bounds, widthMm, { frame = null, pieces = null, w
  * Natural Earth's motorways on a whole print, its pieces together, in mm from
  * its lower left corner, as { cls, line }: done once a build, for farRoadLines
  * to cut to each piece. plan is piecePlan's, lines are readBorders', and those
- * past borderZoom for the scale are left out, as a country's state lines are.
+ * past borderZoom for the scale are left out, as a country's state lines are,
+ * and so is a ring road too small to have a middle.
  */
 export function layFarRoads(lines, plan, { mmPerMetre, widthMm = FAR_ROADS.widthMm }) {
   const zoom = borderZoom(mmPerMetre);
-  return layLines(lines.filter((l) => l.zoom <= zoom), plan, nearPrint(plan), widthMm).map((line) => ({ cls: 'motorway', line }));
+  return layLines(lines.filter((l) => l.zoom <= zoom), plan, nearPrint(plan), widthMm).filter((line) => !tinyLoop(line, widthMm)).map((line) => ({ cls: 'motorway', line }));
 }
 
 /** layFarRoads' roads on one piece, whose lower left corner is x0, y0 mm from the print's, cut to it as roadLines cuts roads. */
@@ -5888,6 +5933,16 @@ export function mergeElements(lists) {
     }
   }
   return { elements };
+}
+
+/**
+ * What went wrong in an Overpass reply that came back as a success, or null.
+ * A query that runs out of time or memory is answered with whatever it had
+ * found by then and a remark, so its data is not to be used or kept.
+ */
+export function overpassFailure({ remark } = {}) {
+  if (!remark || !/error|timed out|out of memory/i.test(remark)) return null;
+  return /timed out/i.test(remark) ? 'Overpass ran out of time' : /out of memory/i.test(remark) ? 'Overpass ran out of memory' : 'Overpass stopped partway';
 }
 
 /** Whether a cell read on readAt (YYYY-MM-DD) is due to be read again on today. */
