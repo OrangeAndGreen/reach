@@ -144,7 +144,9 @@ export function packBorder({ zoom, line }) {
   return out.length > 3 ? out : null;
 }
 
-async function layer(name) {
+/** A Natural Earth layer's GeoJSON, downloaded the first time it is asked for. */
+export async function layer(name) {
+  mkdirSync(KEPT, { recursive: true });
   const path = `${KEPT}/${VERSION}-${name}.geojson`;
   if (!existsSync(path)) {
     const res = await fetch(`https://raw.githubusercontent.com/nvkelso/natural-earth-vector/${VERSION}/geojson/${name}.geojson`);
@@ -173,8 +175,16 @@ function nearCoast(coasts) {
   };
 }
 
+/** Writes packed lines to a file in src/ as core.readBorders reads them, the ones drawn first on top, and says what it came to. */
+export function writeLines(file, lines, read) {
+  lines.sort((a, b) => a[0] - b[0]);
+  const text = `{"source":"Natural Earth ${VERSION.slice(1)}, 1:10m, public domain","perDegree":${PER_DEGREE},"lines":[\n${lines.map((l) => JSON.stringify(l)).join(',\n')}\n]}\n`;
+  writeFileSync(`src/${file}`, text);
+  const kb = (n) => `${Math.round(n / 1024)} KB`;
+  console.log(`src/${file}: ${lines.length} lines of ${lines.reduce((s, l) => s + (l.length - 1) / 2, 0)} points, from ${read.length} of ${read.reduce((s, l) => s + l.line.length, 0)}; ${kb(text.length)}, ${kb(gzipSync(text).length)} as sent (gzip)`);
+}
+
 async function main() {
-  mkdirSync(KEPT, { recursive: true });
   const flat = ({ features }) => features.flatMap(({ geometry: g }) => (/^Multi/.test(g.type) ? g.coordinates : [g.coordinates]));
   const inLand = core.lonLatFill(flat(await layer('ne_10m_land')).flat().map((ring) => ring.slice(0, -1)));
   const byCoast = nearCoast(flat(await layer('ne_10m_coastline')));
@@ -184,11 +194,8 @@ async function main() {
   ]) {
     const read = layerLines(await layer(file), classes).filter((l) => l.zoom <= ZOOM_MAX);
     const lines = joinBorders(read).flatMap(({ zoom, line }) => offCoast(line, ([lon, lat]) => !inLand(lon, lat), byCoast).map((part) => ({ zoom, line: part })))
-      .map(packBorder).filter(Boolean).sort((a, b) => a[0] - b[0]);
-    const text = `{"source":"Natural Earth ${VERSION.slice(1)}, 1:10m, public domain","perDegree":${PER_DEGREE},"lines":[\n${lines.map((l) => JSON.stringify(l)).join(',\n')}\n]}\n`;
-    writeFileSync(`src/borders-${name}.json`, text);
-    const kb = (n) => `${Math.round(n / 1024)} KB`;
-    console.log(`src/borders-${name}.json: ${lines.length} lines of ${lines.reduce((s, l) => s + (l.length - 1) / 2, 0)} points, from ${read.length} of ${read.reduce((s, l) => s + l.line.length, 0)}; ${kb(text.length)}, ${kb(gzipSync(text).length)} as sent (gzip)`);
+      .map(packBorder).filter(Boolean);
+    writeLines(`borders-${name}.json`, lines, read);
   }
 }
 

@@ -12,7 +12,7 @@ const GEOCODE = 'https://geocoding-api.open-meteo.com/v1/search';
 const REVERSE = 'https://nominatim.openstreetmap.org/reverse';
 const OVERPASS = 'https://overpass-api.de/api/interpreter';
 // beside this file, and asked for by its version, so a deploy's code never reads the last one's lines
-const BORDERS = (file) => new URL(`${file}${new URL(import.meta.url).search}`, import.meta.url);
+const LINES = (file) => new URL(`${file}${new URL(import.meta.url).search}`, import.meta.url);
 const MAX_PLACES = 8;
 const BATCH = 299; // destinations per OSRM call, plus the start
 const SERIES = ['--s1', '--s2', '--s3', '--s4', '--s5', '--s6', '--s7', '--s8'];
@@ -885,9 +885,8 @@ function printSettings() {
     bearing: Number($('print-turn').value),
     buildings: !onPeople() && $('print-buildings').value === 'osm' && Number($('print-side').value) <= core.BUILDINGS_MAX_KM,
     buildingDefaultM: Number($('print-default').value),
-    roadMm: roadSetting(),
-    roadWidthMm: roadWidthSetting(),
-    landBridges: $('print-land-bridges').value === 'on',
+    ...roadSetting(),
+    landBridges: $('print-land-bridges').value === 'on' && Number($('print-side').value) <= core.ROAD_MAX_KM.primary,
     borderMm: borderSetting(),
     borderWidthMm: core.borderWidths(Object.fromEntries(Object.keys(core.BORDER_KINDS).map((kind) => [kind, widthOf($(`print-border-${kind}-width`))]))),
     waterMm: $('print-water').value === 'osm' && Number($('print-side').value) <= core.WATER_MAX_KM ? levelsOf('water', core.WATER_KINDS) : core.NO_WATER,
@@ -910,22 +909,12 @@ function wholeShape(set) {
   return { ...set, widthMm: set.widthMm * set.cols, shape: 'rectangle', aspect: set.cols / set.rows, cols: 1, rows: 1 };
 }
 
-/**
- * The roads menu and level selects as { class: mm }: none on a print too big
- * for roads, and secondary roads only when asked for and the print is small
- * enough for them.
- */
+/** The inputs for roads: one for each class, and one for Natural Earth's motorways. */
+const ROAD_INPUTS = [...Object.keys(core.ROAD_CLASSES), 'far'];
+/** The roads menu and the level and width inputs as core.roadSettings reads them, { roadMm, roadWidthMm }. */
 function roadSetting() {
-  const mode = $('print-roads').value, sideKm = Number($('print-side').value);
-  if (mode === 'none' || sideKm > core.ROADS_MAX_KM) return core.NO_ROADS;
-  const level = levelsOf('road', core.ROAD_CLASSES);
-  if (mode !== 'secondary' || sideKm > core.SECONDARY_ROADS_MAX_KM) level.secondary = 0;
-  return level;
-}
-
-/** The road width inputs as { class: mm }, each held to the bounds core.roadWidths sets. */
-function roadWidthSetting() {
-  return core.roadWidths(Object.fromEntries(Object.keys(core.ROAD_CLASSES).map((cls) => [cls, widthOf($(`print-road-${cls}-width`))])));
+  const each = (value) => Object.fromEntries(ROAD_INPUTS.map((k) => [k, value(k)]));
+  return core.roadSettings(Number($('print-side').value), $('print-roads').value, each((k) => levelOf($(`print-road-${k}`))), each((k) => widthOf($(`print-road-${k}-width`))));
 }
 
 /** The borders menu and level inputs as { kind: mm }: none on a print too small for them. */
@@ -1159,7 +1148,7 @@ function endDrag() {
     addSide(now.sideKm, null, true);
     sideTaken();
     $('print-side-field').hidden = true;
-    showBuildingControls();
+    showSizeControls();
   }
   if (now.aspect && now.aspect !== set.aspect) addAspect(now.aspect);
   if (now.centre === print.centre) {
@@ -1395,7 +1384,9 @@ function overpass(query) {
       const res = await fetch(OVERPASS, { method: 'POST', body: new URLSearchParams({ data: query }) });
       if ([429, 502, 504].includes(res.status)) throw new Error(`Overpass is busy (${res.status}), try again in a minute`);
       if (!res.ok) throw new Error(`Overpass ${res.status}`);
-      return { osm: await res.json(), readAt: new Date().toISOString().slice(0, 10) };
+      const osm = await res.json(), failure = core.overpassFailure(osm);
+      if (failure) throw new Error(`${failure}, try again in a minute or print a smaller area`);
+      return { osm, readAt: new Date().toISOString().slice(0, 10) };
     })();
     p.catch(() => osmCache.delete(query));
     osmCache.set(query, p);
@@ -1405,12 +1396,11 @@ function overpass(query) {
 
 const OSM_QUERY = {
   buildings: core.overpassBuildingsQuery,
-  roads: core.overpassRoadsQuery,
-  secondary: (b) => core.overpassRoadsQuery(b, ['secondary']),
+  ...Object.fromEntries(Object.entries(core.ROAD_CELLS).map(([kind, classes]) => [kind, (b) => core.overpassRoadsQuery(b, classes)])),
   water: core.overpassWaterQuery,
 };
 /**
- * OpenStreetMap's buildings, main roads, secondary roads or water in a lon/lat box, as { osm, readAt }:
+ * OpenStreetMap's buildings, main roads, secondary roads, highways (motorways and trunk roads alone) or water in a lon/lat box, as { osm, readAt }:
  * the cells kept from earlier visits, with only the ones missing or older
  * than core.OSM_CELL_DAYS asked of Overpass (onFetch is called first), and
  * kept in turn. readAt is the oldest cell's.
@@ -1438,16 +1428,31 @@ async function osmArea(kind, bounds, onFetch) {
   };
 }
 
+/** The lines in one of the page's own Natural Earth files, as core.readBorders reads them. */
+async function readLines(file) {
+  const res = await fetch(LINES(file));
+  if (!res.ok) throw new Error(`the site answered ${res.status}`);
+  return core.readBorders(await res.json());
+}
+
+let farRoads = null; // a promise of Natural Earth's motorways, for the session
+/** Natural Earth's motorways; onFetch is called before the download. */
+function readFarRoads(onFetch) {
+  if (!farRoads) {
+    onFetch();
+    farRoads = readLines(core.FAR_ROADS.file);
+    farRoads.catch(() => { farRoads = null; }); // so the next build asks again
+  }
+  return farRoads;
+}
+
 const borderCache = new Map(); // kind → a promise of its lines, for the session
 /** The border lines of the kinds printed, as { kind: core.readBorders' lines }; onFetch is called before a download. */
 async function readBorderLines(kinds, onFetch) {
   if (kinds.some((kind) => !borderCache.has(kind))) onFetch();
   const lists = await Promise.all(kinds.map((kind) => {
     if (!borderCache.has(kind)) {
-      const read = fetch(BORDERS(core.BORDER_KINDS[kind].file)).then(async (res) => {
-        if (!res.ok) throw new Error(`the site answered ${res.status}`);
-        return core.readBorders(await res.json());
-      });
+      const read = readLines(core.BORDER_KINDS[kind].file);
       borderCache.set(kind, read);
       read.catch(() => borderCache.delete(kind)); // so the next build asks again
     }
@@ -1510,25 +1515,26 @@ async function buildModel() {
       }
       if (run !== modelRun) return;
     }
-    let roadReply = null;
-    if (core.anyLevel(set.roadMm)) {
+    let roadReply = null, farLines = null;
+    const roadsAt = core.roadsAt(set.sideKm);
+    if (roadsAt.far && core.anyLevel(set.roadMm)) {
+      try {
+        farLines = await readFarRoads(() => status('print', 'Fetching the motorways…'));
+      } catch (err) {
+        missed += ` Couldn't fetch the motorways (${err.message}), so the print has none.`;
+      }
+      if (run !== modelRun) return;
+    } else if (core.anyLevel(set.roadMm)) {
       const corner = plan.pieces.flatMap(({ frame: { bounds: b } }) => [{ lon: b.west, lat: b.south }, { lon: b.east, lat: b.north }]);
       const bounds = core.lonLatBounds(corner);
       // the main roads and the secondary ones are kept apart, so asking for secondary roads leaves the main ones' saved areas as they are
       const replies = [];
-      if (core.MAIN_ROADS.some((cls) => set.roadMm[cls])) {
+      for (const kind of core.roadCells(set.sideKm, set.roadMm)) {
+        const what = kind === 'secondary' ? 'secondary' : 'main';
         try {
-          replies.push(await osmArea('roads', bounds, () => status('print', 'Fetching the roads from OpenStreetMap…')));
+          replies.push(await osmArea(kind, bounds, () => status('print', `Fetching the ${kind === 'secondary' ? 'secondary ' : ''}roads from OpenStreetMap…`)));
         } catch (err) {
-          missed += ` Couldn't fetch the main roads (${err.message}), so the print has none.`;
-        }
-        if (run !== modelRun) return;
-      }
-      if (set.roadMm.secondary) {
-        try {
-          replies.push(await osmArea('secondary', bounds, () => status('print', 'Fetching the secondary roads from OpenStreetMap…')));
-        } catch (err) {
-          missed += ` Couldn't fetch the secondary roads (${err.message}), so the print has none.`;
+          missed += ` Couldn't fetch the ${what} roads (${err.message}), so the print has none.`;
         }
         if (run !== modelRun) return;
       }
@@ -1627,10 +1633,11 @@ async function buildModel() {
         for (const b of placed?.buildings || []) buildingMm = Math.max(buildingMm, s.toMm(b.groundM) + b.heightM * s.mmPerMetre * set.exaggeration - s.toMm(s.highM));
       }
       const numbered = core.markNumbers(set.marks).some((v) => v != null);
-      ceilMm = core.stampCeilMm({ highMm, baseMm: builtSet.baseMm, raiseMm: core.stampRaiseMm(set, { hasRoads: Boolean(roadReply), hasBorders: Boolean(borders), hasWater: Boolean(waterReply), buildingMm, numbered }) });
+      ceilMm = core.stampCeilMm({ highMm, baseMm: builtSet.baseMm, raiseMm: core.stampRaiseMm(set, { hasRoads: Boolean(roadReply || farLines), hasBorders: Boolean(borders), hasWater: Boolean(waterReply), buildingMm, numbered }) });
     }
     const shores = set.shoreMm > 0 ? read.map((r) => core.shorePoints(r.heights, n)) : null;
     // laid out once for the whole set, then cut to each piece
+    const laidRoads = farLines && core.layFarRoads(farLines, plan, { mmPerMetre: set.widthMm / (plan.pieceKm * 1000), widthMm: set.roadWidthMm.motorway });
     const laidBorders = borders && core.layBorders(borders, plan, { mmPerMetre: set.widthMm / (plan.pieceKm * 1000), levels: set.borderMm, widths: set.borderWidthMm, n, shores });
     // Each piece's ground with its water in it, all of them before any road, as a bridge is levelled over the whole set.
     const grounds = read.map(({ piece, heights, placed, buildings }, k) => {
@@ -1680,12 +1687,15 @@ async function buildModel() {
     const pieces = grounds.map(({ piece, heights, placed, buildings, scaled, bins, binClear, shore, water }) => {
       const at = [piece.x0, piece.y0];
       let ways = null, roadMask = null;
-      if (roadReply) {
-        ways = (bridgePlan ? core.plannedRoads(bridgePlan, at, set.widthMm, { pieces: outline?.pieces, widths: set.roadWidthMm })
-          : core.roadLines(roadReply.osm, piece.frame.bounds, set.widthMm, { frame: piece.frame, pieces: outline?.pieces, widths: set.roadWidthMm }))
+      // Natural Earth's motorways are cut into land below sea level too (the Dutch polders), as borders are; OpenStreetMap's roads leave it alone
+      const roadHeights = roadsAt.far ? null : heights;
+      if (roadReply || laidRoads) {
+        ways = (laidRoads ? core.farRoadLines(laidRoads, { x0: piece.x0, y0: piece.y0 - plan.bottomMm, widthMm: set.widthMm, pieces: outline?.pieces, widths: set.roadWidthMm })
+          : bridgePlan ? core.plannedRoads(bridgePlan, at, set.widthMm, { pieces: outline?.pieces, widths: set.roadWidthMm })
+          : core.roadLines(roadReply.osm, piece.frame.bounds, set.widthMm, { frame: piece.frame, pieces: outline?.pieces, widths: set.roadWidthMm, simplifyMm: core.roadSimplifyMm(set.sideKm) }))
           .filter(({ cls }) => set.roadMm[cls]);
         if (binClear.length) ways = core.linesClearOf(ways, binClear, 1);
-        const sunk = core.carveRoads(scaled.mm, ways, n, { ...pieceSet, ...scaled, levels: set.roadMm, widths: set.roadWidthMm, skip: water?.areas, heights });
+        const sunk = core.carveRoads(scaled.mm, ways, n, { ...pieceSet, ...scaled, levels: set.roadMm, widths: set.roadWidthMm, skip: water?.areas, heights: roadHeights });
         scaled.mm = sunk.mm;
         roadMask = sunk.mask;
       }
@@ -1725,7 +1735,7 @@ async function buildModel() {
           buildings.count = standing.length;
         }
         if (ways) {
-          const cutIn = core.carveRoads(base, ways, n, { ...pieceSet, ...scaled, levels: core.raisedAsSunk(set.roadMm), widths: set.roadWidthMm, heights });
+          const cutIn = core.carveRoads(base, ways, n, { ...pieceSet, ...scaled, levels: core.raisedAsSunk(set.roadMm), widths: set.roadWidthMm, heights: roadHeights });
           cuts.push(cutIn.mm);
           roadMask = or(roadMask, cutIn.mask);
         }
@@ -1764,7 +1774,7 @@ async function buildModel() {
         for (const p of roadTris) extra.push(p);
         const km = {};
         for (const { cls, line } of ways) km[cls] = (km[cls] || 0) + core.lineLength(line) / scaled.mmPerMetre / 1000;
-        roads = { count: ways.length, km, triangles: roadTris.length / 3, mask: roadMask, readAt: roadReply.readAt };
+        roads = { count: ways.length, km, triangles: roadTris.length / 3, mask: roadMask, far: roadsAt.far, readAt: roadReply?.readAt };
       }
       let border = null;
       if (borderWays) {
@@ -1895,7 +1905,7 @@ function sumRoads(pieces) {
   if (!all.length) return null;
   const km = {};
   for (const r of all) for (const [cls, v] of Object.entries(r.km)) km[cls] = (km[cls] || 0) + v;
-  return { count: all.reduce((s, r) => s + r.count, 0), km, triangles: all.reduce((s, r) => s + r.triangles, 0), readAt: all[0].readAt };
+  return { count: all.reduce((s, r) => s + r.count, 0), km, triangles: all.reduce((s, r) => s + r.triangles, 0), far: all[0].far, readAt: all[0].readAt };
 }
 
 /** The borders of every piece together, or null without them. */
@@ -2007,14 +2017,18 @@ function sideTaken() {
   if (next.stretch !== stretch()) setStretch(next.stretch);
   lastSide = $('print-side').value;
 }
-function sideChanged() {
-  sideTaken();
-  $('print-fit-hint').hidden = true;
-  drawPrintSquare(true);
+/** Shows the inputs the size now chosen can use, for everything that comes on some sizes only. */
+function showSizeControls() {
   showBuildingControls();
   showRoadControls();
   showBorderControls();
   showWaterControls();
+}
+function sideChanged() {
+  sideTaken();
+  $('print-fit-hint').hidden = true;
+  drawPrintSquare(true);
+  showSizeControls();
   buildModel();
 }
 function addSide(km, label, dragged) {
@@ -2221,36 +2235,39 @@ function showBuildingControls() {
 $('print-buildings').addEventListener('change', () => { showBuildingControls(); buildModel(); });
 showSurfaceControls();
 // Each road class and kind of water takes its level in mm, starting at its own default.
-for (const el of document.querySelectorAll('#print-road-levels input.level, #print-water-levels input.level')) {
+for (const el of document.querySelectorAll('#print-road-levels input.level, #print-road-far, #print-water-levels input.level')) {
   levelInput(el, () => { showRoadControls(); showWaterControls(); buildModel(); });
 }
 // Each road class takes its width in mm on the model, starting at its ROAD_CLASSES width.
-for (const el of document.querySelectorAll('#print-road-widths input.road-width')) widthInput(el, () => { showRoadControls(); buildModel(); });
+for (const el of document.querySelectorAll('#print-road-widths input.road-width, #print-road-far-width')) widthInput(el, () => { showRoadControls(); buildModel(); });
 function showRoadControls() {
-  const sideKm = Number($('print-side').value);
-  const fits = sideKm <= core.ROADS_MAX_KM;
+  const { far, classes } = core.roadsAt(Number($('print-side').value));
   const mode = $('print-roads').value, wanted = mode !== 'none';
-  const secondaryWanted = mode === 'secondary', secondaryFits = sideKm <= core.SECONDARY_ROADS_MAX_KM;
-  const c = roadWidthSetting(), level = roadSetting();
-  $('print-road-levels').hidden = !wanted || !fits;
-  $('print-road-widths').hidden = !wanted || !fits;
+  const secondaryWanted = mode === 'secondary', secondaryFits = classes.includes('secondary'), primaryFits = classes.includes('primary');
+  const { roadMm: level, roadWidthMm: c } = roadSetting();
+  $('print-road-levels').hidden = !wanted || far;
+  $('print-road-widths').hidden = !wanted || far;
+  $('print-road-far-row').hidden = !wanted || !far;
+  for (const el of document.querySelectorAll('#print-road-levels .primary, #print-road-widths .primary')) el.hidden = !primaryFits;
   $('print-road-secondary-field').hidden = !secondaryWanted || !secondaryFits;
   $('print-road-secondary-width-field').hidden = !secondaryWanted || !secondaryFits;
-  $('print-land-bridges-row').hidden = !wanted || !fits;
+  $('print-land-bridges-row').hidden = !wanted || !primaryFits;
   $('print-roads-hint').hidden = !wanted;
   const raised = Object.values(level).some((v) => v > 0), sunk = Object.values(level).some((v) => v < 0);
   const widths = secondaryWanted && secondaryFits
     ? `Motorways, trunk, primary and secondary roads are ${c.motorway}, ${c.trunk}, ${c.primary} and ${c.secondary} mm wide`
+    : !primaryFits ? `Motorways and trunk roads are ${c.motorway} and ${c.trunk} mm wide`
     : `Motorways, trunk and primary roads are ${c.motorway}, ${c.trunk} and ${c.primary} mm wide`;
-  $('print-roads-hint').textContent = !fits
-    ? `Roads need a print of ${core.ROADS_MAX_KM} km or less across, so this one has none.`
-    : !raised && !sunk ? 'Every class is at 0, so the print has no roads. A positive level in mm raises a class, a negative one sinks it.'
-    : [`Each level is in mm: positive raises, negative sinks, 0 leaves the class out. ${widths} (each width ${core.ROAD_WIDTH_MIN_MM} to ${core.ROAD_WIDTH_MAX_MM} mm, wider on a print small enough for the real road to be), each class at its own level over or under the ground along it, smoothed so it reads as graded.`,
-      secondaryWanted && !secondaryFits && `Secondary roads need a print of ${core.SECONDARY_ROADS_MAX_KM} km or less across, so this one has the main roads alone.`,
-      raised && 'A raised road is its own solid standing on the ground.',
-      raised && $('print-land-bridges').value === 'on' && `A bridge in OpenStreetMap is a level deck, over any raised road it crosses, with ramps on the roads that meet it, and open underneath where it clears the ground and any road below by ${core.BRIDGE_CLEAR_MM} mm. A track of your own along it rides on the deck.`,
+  const max = core.ROAD_MAX_KM;
+  $('print-roads-hint').textContent = !raised && !sunk ? 'Every class is at 0, so the print has no roads. A positive level in mm raises a class, a negative one sinks it.'
+    : [far ? `The level is in mm: positive raises, negative sinks, 0 leaves them out. Past ${max.motorway} km across a print has motorways alone, from Natural Earth. The lesser ones are left out where they would lie too close together: a wider model or a smaller area brings in more.`
+      : `Each level is in mm: positive raises, negative sinks, 0 leaves the class out. ${widths} (each width ${core.ROAD_WIDTH_MIN_MM} to ${core.ROAD_WIDTH_MAX_MM} mm, wider on a print small enough for the real road to be), each class at its own level over or under the ground along it, smoothed so it reads as graded.`,
+      secondaryWanted && !secondaryFits && primaryFits && `Secondary roads need a print of ${max.secondary} km or less across, so this one has the main roads alone.`,
+      !primaryFits && !far && `Past ${max.primary} km across a print has motorways and trunk roads alone, and past ${max.motorway} km motorways.`,
+      raised && !far && 'A raised road is its own solid standing on the ground.',
+      raised && primaryFits && $('print-land-bridges').value === 'on' && `A bridge in OpenStreetMap is a level deck, over any raised road it crosses, with ramps on the roads that meet it, and open underneath where it clears the ground and any road below by ${core.BRIDGE_CLEAR_MM} mm. A track of your own along it rides on the deck.`,
       sunk && 'A sunk road is a groove cut into the ground, which leaves the water it crosses alone.',
-      'Tunnels and ramps are left out.'].filter(Boolean).join(' ');
+      !far && 'Tunnels and ramps are left out.'].filter(Boolean).join(' ');
 }
 for (const id of ['print-roads', 'print-land-bridges']) $(id).addEventListener('change', () => { showRoadControls(); buildModel(); });
 showRoadControls();
@@ -2351,10 +2368,7 @@ $('print-track-fit').addEventListener('click', () => {
   sideTaken();
   $('print-side-field').hidden = true;
   $('print-side-hint').hidden = true;
-  showBuildingControls();
-  showRoadControls();
-  showBorderControls();
-  showWaterControls();
+  showSizeControls();
   movePrint(fit.centre, true);
   const hint = $('print-fit-hint');
   hint.textContent = fit.clamped
@@ -3051,8 +3065,8 @@ function buildingsText({ buildings: b, set }) {
 }
 
 function roadsText({ roads: r, set }) {
-  if (!r.count) return 'No road of the classes printed in OpenStreetMap here';
-  const length = (km) => (state.units === 'imperial' ? `${(km / 1.609344).toFixed(1)} mi` : `${km.toFixed(1)} km`);
+  if (!r.count) return r.far ? 'No motorway in Natural Earth here, or too small to print at this size' : 'No road of the classes printed in OpenStreetMap here';
+  const length = (km) => (r.far ? `${Math.round(state.units === 'imperial' ? km / 1.609344 : km).toLocaleString('en-US')} ${state.units === 'imperial' ? 'mi' : 'km'}` : state.units === 'imperial' ? `${(km / 1.609344).toFixed(1)} mi` : `${km.toFixed(1)} km`);
   const widths = core.roadWidths(set.roadWidthMm);
   return Object.keys(core.ROAD_CLASSES).filter((cls) => r.km[cls])
     .map((cls) => `${cls} ${length(r.km[cls])}, ${widths[cls]} mm wide, ${levelText(set.roadMm[cls]).toLowerCase()}`).join('; ');
@@ -3310,13 +3324,12 @@ $('print-file').addEventListener('change', async () => {
   $('print-buildings').value = set.buildings ? 'osm' : 'none';
   choose('print-default', set.buildingDefaultM, core.formatHeight(set.buildingDefaultM, state.units));
   showBuildingControls();
-  // a file with every class or kind left out keeps the inputs at their defaults
-  $('print-roads').value = !core.anyLevel(set.roadMm) ? 'none' : set.roadMm.secondary ? 'secondary' : 'osm';
-  // a file without secondary roads leaves their input at its default, ready for when they're asked for
-  if (core.anyLevel(set.roadMm)) for (const [cls, mm] of Object.entries(set.roadMm)) if (mm || cls !== 'secondary') setLevel($(`print-road-${cls}`), mm);
-  for (const [cls, mm] of Object.entries(core.roadWidths(set.roadWidthMm))) setWidth($(`print-road-${cls}-width`), mm);
-  // a file without roads leaves the menu as it is, ready for when they're asked for
-  if (core.anyLevel(set.roadMm)) $('print-land-bridges').value = set.landBridges ? 'on' : 'off';
+  // a file with every class or kind left out keeps the inputs as they are
+  const roads = core.roadInputs(set);
+  $('print-roads').value = roads.mode;
+  for (const [k, mm] of Object.entries(roads.levels)) setLevel($(`print-road-${k}`), mm);
+  for (const [k, mm] of Object.entries(roads.widths)) setWidth($(`print-road-${k}-width`), mm);
+  if (roads.landBridges != null) $('print-land-bridges').value = roads.landBridges ? 'on' : 'off';
   showRoadControls();
   $('print-borders').value = set.borderMm.state ? 'states' : set.borderMm.country ? 'countries' : 'none';
   // a kind the file leaves out keeps its input at its default, unless the menu's choice prints it
@@ -3369,10 +3382,7 @@ $('print-candidate').addEventListener('change', () => {
   choose('print-sea', c.seaFloorM, `Down to ${core.formatHeight(c.seaFloorM, state.units)}`);
   showSurfaceControls();
   $('print-buildings').value = c.buildings ? 'osm' : 'none';
-  showBuildingControls();
-  showRoadControls();
-  showBorderControls();
-  showWaterControls();
+  showSizeControls();
   if (c.exaggeration != null) {
     setStretch(c.exaggeration);
     stretchOwn = false; // the place's stretch, not one set by hand

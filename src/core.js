@@ -1370,7 +1370,7 @@ export function printKml({ centre, set, model = null, stlFile = '', made = new D
     ['bearingDeg', 'Top of the model faces (degrees clockwise from north)', set.bearing ?? 0],
     ['buildings', 'Buildings from OpenStreetMap (1 yes, 0 no)', set.buildings ? 1 : 0],
     ['buildingDefaultM', 'Building height where OSM has none (m)', set.buildingDefaultM ?? DEFAULT_BUILDING_M],
-    ...Object.keys(ROAD_CLASSES).map((cls) => [`${cls}Mm`, `${cap(cls)} roads from OpenStreetMap (mm up, negative sunk, 0 for none)`, set.roadMm?.[cls] ?? 0]),
+    ...Object.keys(ROAD_CLASSES).map((cls) => [`${cls}Mm`, `${cap(cls)} roads from ${cls === 'motorway' && roadsAt(set.sideKm).far ? 'Natural Earth' : 'OpenStreetMap'} (mm up, negative sunk, 0 for none)`, set.roadMm?.[cls] ?? 0]),
     ...Object.entries(roadWidths(set.roadWidthMm)).map(([cls, mm]) => [`${cls}WidthMm`, `${cap(cls)} road width on the model (mm)`, mm]),
     ['landBridges', 'Bridges over land as level decks, from OpenStreetMap (1 yes, 0 no)', set.landBridges ? 1 : 0],
     ...Object.entries(WATER_KEYS).map(([kind, k]) => [k, `${WATER_KINDS[kind]} from OpenStreetMap (mm up, negative sunk, 0 for none)`, set.waterMm?.[kind] ?? 0]),
@@ -1449,7 +1449,7 @@ export function printKml({ centre, set, model = null, stlFile = '', made = new D
       const r = model.roads;
       derived.push(
         ...Object.keys(ROAD_CLASSES).map((cls) => [`${cls}Km`, `${cap(cls)} roads printed (km)`, +(r.km[cls] || 0).toFixed(1)]),
-        ['roadSource', 'Road data', `OpenStreetMap contributors (ODbL), read ${r.readAt}`],
+        ['roadSource', 'Road data', r.far ? FAR_ROADS_SOURCE : `OpenStreetMap contributors (ODbL), read ${r.readAt}`],
       );
     }
     if (model.borders) {
@@ -3945,10 +3945,84 @@ export const ROAD_CLASSES = {
 };
 /** The main road classes, fetched as one; secondary roads are fetched on their own, only when asked for. */
 export const MAIN_ROADS = ['motorway', 'trunk', 'primary'];
-/** Roads come from OpenStreetMap only on prints this size across or smaller. Not measured: past 25 km the query may be slow or turned away by Overpass. */
-export const ROADS_MAX_KM = 50;
-/** Secondary roads, several times as many as the main ones, only on prints this size across or smaller. Not measured either. */
-export const SECONDARY_ROADS_MAX_KM = 25;
+/**
+ * The largest print each road class comes from OpenStreetMap on (km across).
+ * Overpass's replies round Chicago, one query each on 2026-12-26 (seconds to
+ * the last byte, MB of JSON, MB as sent):
+ *
+ *   motorway and trunk   25 km  1.4 s   1.1 MB  0.1    40 km  1.4 s   1.8 MB  0.2
+ *                        80 km  1.7 s   4.8 MB  0.6   160 km  2.0 s   7.6 MB  0.9
+ *                       320 km  2.8 s  16.4 MB  2.1
+ *   primary              80 km  3.7 s  15.3 MB  1.6
+ *
+ * So motorways and trunk roads stop at 200 km, about 10 MB there, which leaves
+ * room for denser country and a busier hour. Primary roads are three times the
+ * two together at 80 km, so they stay at 50. Secondary roads weren't timed.
+ */
+export const ROAD_MAX_KM = { motorway: 200, trunk: 200, primary: 50, secondary: 25 };
+/** Past this many km across no class comes from OpenStreetMap, and a print has Natural Earth's motorways instead. */
+export const OSM_ROADS_MAX_KM = Math.max(...Object.values(ROAD_MAX_KM));
+/**
+ * Natural Earth's motorways, for prints past OSM_ROADS_MAX_KM: their width and
+ * level by default (mm on the model), and their file, made by scripts/roads.mjs.
+ * Half a motorway's usual width, as 1.6 mm is 64 km of ground on a print of the US.
+ */
+export const FAR_ROADS = { widthMm: 0.8, liftMm: 0.8, file: 'roads-motorways.json' };
+/** Where they come from, for a print's table and KML. */
+export const FAR_ROADS_SOURCE = 'Natural Earth 1:10m (public domain)';
+
+/** What roads a print sideKm across can have: the classes, and whether they are Natural Earth's (far) or OpenStreetMap's. */
+export function roadsAt(sideKm) {
+  const far = sideKm > OSM_ROADS_MAX_KM;
+  return { far, classes: far ? ['motorway'] : Object.keys(ROAD_CLASSES).filter((cls) => sideKm <= ROAD_MAX_KM[cls]) };
+}
+
+/**
+ * A print's roads from the Print tab's inputs: mode, the Roads menu's choice
+ * (none, osm or secondary), and levels and widths, each { class: mm } with far
+ * for Natural Earth's motorways. Returns { roadMm, roadWidthMm } by class, with
+ * 0 for a class not asked for or too much for a print sideKm across.
+ */
+export function roadSettings(sideKm, mode, levels, widths) {
+  const { far, classes } = roadsAt(sideKm), from = (cls) => (far && cls === 'motorway' ? 'far' : cls);
+  const on = (cls) => mode !== 'none' && classes.includes(cls) && (cls !== 'secondary' || mode === 'secondary');
+  const each = (value) => Object.fromEntries(Object.keys(ROAD_CLASSES).map((cls) => [cls, value(cls)]));
+  return { roadMm: each((cls) => (on(cls) ? levels[from(cls)] : 0)), roadWidthMm: roadWidths(each((cls) => widths[from(cls)])) };
+}
+
+/**
+ * What a saved print's roads put in those inputs: { mode, levels, widths,
+ * landBridges }, holding only what is to change (landBridges null to leave it).
+ * A file without roads changes the menu, and the widths it has. One too big
+ * for a class puts that class back at its default, for when the print is made smaller.
+ */
+export function roadInputs({ sideKm, roadMm, roadWidthMm, landBridges }) {
+  const { far, classes } = roadsAt(sideKm), any = anyLevel(roadMm), big = sideKm > ROAD_MAX_KM.primary;
+  const levels = {}, widths = {}, mm = roadWidths(roadWidthMm);
+  for (const cls of Object.keys(ROAD_CLASSES)) {
+    const to = far && cls === 'motorway' ? 'far' : cls;
+    if (any && classes.includes(cls) && (roadMm[cls] || cls !== 'secondary')) levels[to] = roadMm[cls];
+    else if (any && big) levels[cls] = ROAD_LEVELS[cls];
+    // a far print's file without roads has a motorway width nobody chose for it
+    if (!far || any) widths[to] = mm[cls];
+  }
+  if (far && any) Object.assign(levels, { motorway: ROAD_LEVELS.motorway }), Object.assign(widths, { motorway: ROAD_WIDTHS.motorway });
+  return { mode: !any ? 'none' : roadMm.secondary ? 'secondary' : 'osm', levels, widths, landBridges: any ? !big && Boolean(landBridges) : null };
+}
+
+/** The classes in each kind of saved road cell: the main roads and secondary ones apart, and highways for prints too big for primary roads. */
+export const ROAD_CELLS = { roads: MAIN_ROADS, highways: ['motorway', 'trunk'], secondary: ['secondary'] };
+
+/** The kinds of road cell a print sideKm across reads for its levels: none for one whose motorways are Natural Earth's. */
+export function roadCells(sideKm, roadMm) {
+  const { far, classes } = roadsAt(sideKm);
+  if (far) return [];
+  const main = classes.includes('primary') ? 'roads' : 'highways';
+  return [main, 'secondary'].filter((kind) => ROAD_CELLS[kind].some((cls) => roadMm[cls]));
+}
+
+/** How far a road may move (mm on the model) when its bends are simplified: past the primary roads' cap, where OpenStreetMap's points lie far closer than a print can show. */
+export const roadSimplifyMm = (sideKm) => (sideKm > ROAD_MAX_KM.primary ? 0.1 : 0);
 /** A road's top follows the ground averaged over this far either way along it (mm on the model), so it reads as graded. */
 export const ROAD_SMOOTH_MM = 1.5;
 /**
@@ -4107,14 +4181,32 @@ export const lineLength = (line) => line.reduce((s, p, i) => (i ? s + Math.hypot
  * are joined first, so a road is one solid rather than a string of them.
  * Tunnels and covered roads are left out; ramps (the _link classes) aren't
  * asked for. frame and pieces place and cut them as buildingFootprints does.
+ * simplifyMm is how far a joined road may move to spare it points, 0 for none.
  */
-export function roadLines(osm, bounds, widthMm, { frame = null, pieces = null, widths = ROAD_WIDTHS } = {}) {
+export function roadLines(osm, bounds, widthMm, { frame = null, pieces = null, widths = ROAD_WIDTHS, simplifyMm = 0 } = {}) {
   const toMm = frame ? (g) => frame.toMm(g.lon, g.lat) : (g) => [((g.lon - bounds.west) / (bounds.east - bounds.west)) * widthMm,
     ((g.lat - bounds.south) / (bounds.north - bounds.south)) * widthMm];
   const byClass = new Map(Object.keys(ROAD_CLASSES).map((c) => [c, []]));
   for (const { cls, line } of roadWays(osm, toMm)) byClass.get(cls).push(line);
-  const roads = [...byClass].flatMap(([cls, ways]) => joinLines(ways).map((line) => ({ cls, line })));
+  const roads = [...byClass].flatMap(([cls, ways]) => joinLines(ways).map((line) => ({ cls, line: simplifyMm ? simplifyLine(line, simplifyMm) : line })));
   return cutRoads(roads, widthMm, pieces, widths);
+}
+
+/**
+ * Natural Earth's motorways on a whole print, its pieces together, in mm from
+ * its lower left corner, as { cls, line }: done once a build, for farRoadLines
+ * to cut to each piece. plan is piecePlan's, lines are readBorders', and those
+ * past borderZoom for the scale are left out, as a country's state lines are,
+ * and so is a ring road too small to have a middle.
+ */
+export function layFarRoads(lines, plan, { mmPerMetre, widthMm = FAR_ROADS.widthMm }) {
+  const zoom = borderZoom(mmPerMetre);
+  return layLines(lines.filter((l) => l.zoom <= zoom), plan, nearPrint(plan), widthMm).filter((line) => !tinyLoop(line, widthMm)).map((line) => ({ cls: 'motorway', line }));
+}
+
+/** layFarRoads' roads on one piece, whose lower left corner is x0, y0 mm from the print's, cut to it as roadLines cuts roads. */
+export function farRoadLines(laid, { x0 = 0, y0 = 0, widthMm, pieces = null, widths = ROAD_WIDTHS }) {
+  return cutRoads(laid.map(({ cls, line }) => ({ cls, line: line.map(([x, y]) => [x - x0, y - y0]) })), widthMm, pieces, widths);
 }
 
 /** The roads of an Overpass reply that can print, a way each, as { cls, line, tags }, line placed by toMm({ lon, lat }). */
@@ -5204,7 +5296,7 @@ function alongDegrees(line) {
  * stretch that follows it for BORDER_COAST_MM, so the line isn't there twice.
  */
 export function layBorders(borders, plan, { mmPerMetre, levels = BORDER_LEVELS, widths = BORDER_WIDTHS, n = 0, shores = null }) {
-  const { frame, acrossMm, downMm, bottomMm, pieces } = plan;
+  const { acrossMm, downMm, pieces } = plan;
   const box = [[0, 0], [acrossMm, 0], [acrossMm, downMm], [0, downMm]];
   const zoom = borderZoom(mmPerMetre), out = [];
   const onPrint = nearPrint(plan);
@@ -5217,9 +5309,7 @@ export function layBorders(borders, plan, { mmPerMetre, levels = BORDER_LEVELS, 
   for (const kind of Object.keys(BORDER_KINDS)) {
     const levelMm = levels[kind], widthMm = widths[kind] ?? BORDER_WIDTHS[kind];
     if (!levelMm || !borders[kind]) continue;
-    const near = borders[kind].filter((b) => (kind === 'country' || b.zoom <= zoom) && onPrint(b.line)).flatMap(({ line }) => nearSide(line, frame));
-    for (const joined of joinLines(near)) {
-      const line = simplifyLine(alongDegrees(joined).map(([lon, lat]) => { const [x, y] = frame.toMm(lon, lat); return [x, y - bottomMm]; }), widthMm * BORDER_SMOOTH);
+    for (const line of layLines(borders[kind].filter((b) => kind === 'country' || b.zoom <= zoom), plan, onPrint, widthMm)) {
       if (tinyLoop(line, widthMm)) continue;
       let lines = [line];
       if (coast) lines = clipLine(line, box).flatMap((run) => cutAlong(run, coast, points, Math.max(acrossMm, downMm), BORDER_COAST_MM));
@@ -5227,6 +5317,17 @@ export function layBorders(borders, plan, { mmPerMetre, levels = BORDER_LEVELS, 
     }
   }
   return out;
+}
+
+/**
+ * Natural Earth's lines ({ line }, [lon, lat] points) that may reach a print
+ * (onPrint, nearPrint's), joined where they meet, placed in mm from its lower
+ * left corner and smoothed to the width they print at.
+ */
+function layLines(lines, { frame, bottomMm }, onPrint, widthMm) {
+  const near = lines.filter((l) => onPrint(l.line)).flatMap(({ line }) => nearSide(line, frame));
+  return joinLines(near).map((joined) => simplifyLine(alongDegrees(joined)
+    .map(([lon, lat]) => { const [x, y] = frame.toMm(lon, lat); return [x, y - bottomMm]; }), widthMm * BORDER_SMOOTH));
 }
 
 /**
@@ -5741,9 +5842,11 @@ export function zipFiles(files, made = new Date()) {
  * print, so a print that moves, grows or turns over ground already read needs
  * no new query. Buildings come in zoom 16 cells (610 m across at the equator,
  * 450 m at Boston), so the box asked for is at most a cell wider each way than
- * a 2 km print; roads and water in zoom 13 cells (4.9 km, 3.6 km).
+ * a 2 km print; roads and water in zoom 13 cells (4.9 km, 3.6 km). Motorways
+ * and trunk roads alone (highways), for prints too big for primary roads, come
+ * in zoom 11 cells (20 km, 14 km), as a 200 km print would be thousands of the others.
  */
-export const OSM_CELL_ZOOM = { buildings: 16, roads: 13, secondary: 13, water: 13 };
+export const OSM_CELL_ZOOM = { buildings: 16, roads: 13, secondary: 13, highways: 11, water: 13 };
 /** Saved cells older than this many days are read again. */
 export const OSM_CELL_DAYS = 90;
 
@@ -5830,6 +5933,16 @@ export function mergeElements(lists) {
     }
   }
   return { elements };
+}
+
+/**
+ * What went wrong in an Overpass reply that came back as a success, or null.
+ * A query that runs out of time or memory is answered with whatever it had
+ * found by then and a remark, so its data is not to be used or kept.
+ */
+export function overpassFailure({ remark } = {}) {
+  if (!remark || !/error|timed out|out of memory/i.test(remark)) return null;
+  return /timed out/i.test(remark) ? 'Overpass ran out of time' : /out of memory/i.test(remark) ? 'Overpass ran out of memory' : 'Overpass stopped partway';
 }
 
 /** Whether a cell read on readAt (YYYY-MM-DD) is due to be read again on today. */
